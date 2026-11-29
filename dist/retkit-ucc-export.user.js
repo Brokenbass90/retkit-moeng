@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.16.0
+// @version      0.17.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -102,6 +102,27 @@
     if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
     return res.json();
   }
+  /** GET в UCC с любого сайта: свой UCC — fetch, другой (MoEngage, студия) — GM_xmlhttpRequest со входом человека. Без кеша. */
+  function getJsonAt(host, path) {
+    if (!host || host === location.host) return getJson(path);
+    const xhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : (typeof GM !== 'undefined' && GM.xmlHttpRequest);
+    const env = /\.int\./.test(host) ? 'INT' : 'PROD';
+    if (!xhr) return Promise.reject(new Error('Tampermonkey не дал доступ к UCC (нет GM_xmlhttpRequest)'));
+    return new Promise((resolve, reject) => xhr({
+      method: 'GET', url: `https://${host}${path}`, nocache: true, headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+      onload: (r) => {
+        if (r.status === 401 || r.status === 403) { reject(new Error(`нет входа в UCC ${env} — откройте UCC в браузере и войдите`)); return; }
+        if (r.status < 200 || r.status >= 300) { reject(new Error(`UCC ${env} ${path}: HTTP ${r.status}`)); return; }
+        try { resolve(JSON.parse(r.responseText)); } catch { reject(new Error(`UCC ${env} ответил не JSON — возможно, нужен вход`)); }
+      },
+      onerror: () => reject(new Error(`UCC ${env} недоступен (VPN?)`)),
+    }));
+  }
+  /** «https://ucc.int.iqoption.com/email-templates/4097/edit» | «…/presets/121/edit» → { host, kind, id } */
+  function parseUccUrl(text) {
+    const m = String(text || '').trim().match(/^(?:https?:\/\/)?(ucc(?:\.int)?\.iqoption\.com)\/(email-templates|presets)\/(\d+)/i);
+    return m ? { host: m[1].toLowerCase(), kind: m[2].toLowerCase() === 'presets' ? 'preset' : 'email', id: m[3] } : null;
+  }
   function asList(value) {
     if (Array.isArray(value)) return value;
     for (const key of ['data', 'items', 'results', 'senders', 'categories']) if (Array.isArray(value?.[key])) return value[key];
@@ -119,17 +140,17 @@
   }
 
   // Список отправителей: на части стендов /api/email/senders/ без параметров отвечает 400.
-  async function getSenders(tpl) {
+  async function getSenders(tpl, host) {
     for (const url of [`/api/email/senders/?brand_id=${tpl.brand_id}`, '/api/email/senders', '/api/email/senders/']) {
-      try { const list = asList(await getJson(url)); if (list.length) return list; } catch {}
+      try { const list = asList(await getJsonAt(host, url)); if (list.length) return list; } catch {}
     }
     return [];
   }
-  async function collect(id, kind = pageKind()) {
-    const tpl = await getJson(`${apiOf(kind)}/${id}`);
+  async function collect(id, kind = pageKind(), host = location.host) {
+    const tpl = await getJsonAt(host, `${apiOf(kind)}/${id}`);
     const [senders, categories] = await Promise.all([
-      getSenders(tpl),
-      getJson('/api/email/categories').then(asList).catch(() => []),
+      getSenders(tpl, host),
+      getJsonAt(host, '/api/email/categories').then(asList).catch(() => []),
     ]);
     const sender = senders.find((s) => s.id === tpl.email_sender_id);
     const category = categories.find((c) => c.id === tpl.email_category_id);
@@ -145,7 +166,7 @@
       id: tpl.id,
       kind,
       name: tpl.name || `${kind === 'preset' ? 'preset' : 'template'}-${id}`,
-      host: location.host,
+      host,
       microservice: tpl.microservice_name || tpl.microservice?.Name || '',
       microserviceTitle: tpl.microservice?.Title || '',
       brandId: tpl.brand_id,
@@ -1030,7 +1051,7 @@
       // Студия сама рисует кнопку «Перенести в UCC» (нижняя панель «Кода») и зовёт этот мост.
       try {
         W.__retkitUccBridge = {
-          version: '0.16.0',
+          version: '0.17.0',
           openFromStudio: () => openTransfer(studioSource()),
           openMoFromStudio: () => {
             const src = studioSource();
@@ -1085,11 +1106,11 @@
         const p = gm.get(k, null);
         const ageMs = p ? now() - (p.ts || 0) : Infinity;
         if (ageMs > STALE_MS) { gm.del(k); continue; } // вкладку закрыли без pagehide
-        if (ageMs < ALIVE_MS && p.id) list.push({ id: p.id, name: p.name || '', microservice: p.microservice || '', locales: p.locales || 0, host: p.host || '', tab: p.tab, ageMs });
+        if (ageMs < ALIVE_MS && p.id) list.push({ id: p.id, kind: p.kind || 'email', name: p.name || '', microservice: p.microservice || '', locales: p.locales || 0, host: p.host || '', tab: p.tab, ageMs, url: uccUrl(p.host, p.kind || 'email', p.id) });
       }
       // одно письмо в двух вкладках — одна строка
       const seen = new Set();
-      return list.filter((x) => (seen.has(`${x.host}#${x.id}`) ? false : seen.add(`${x.host}#${x.id}`))).sort((a, b) => a.name.localeCompare(b.name));
+      return list.filter((x) => (seen.has(`${x.host}#${x.kind}#${x.id}`) ? false : seen.add(`${x.host}#${x.kind}#${x.id}`))).sort((a, b) => a.name.localeCompare(b.name));
     }
     let lastSig = '';
     setInterval(() => {
@@ -1124,7 +1145,7 @@
     try { document.addEventListener('visibilitychange', moBeat); } catch {}
     try { W.addEventListener('pagehide', () => gm.del(MO_PREFIX + TAB)); } catch {}
     W.__RetKitUccLink = {
-      version: '0.16.0',
+      version: '0.17.0',
       /** Письма, открытые сейчас во вкладках UCC: [{ id, name, microservice, locales, host }]. */
       tabs,
       /** Совместимость: первое открытое письмо. */
@@ -1133,8 +1154,26 @@
         const p = list[0];
         return { online: list.length > 0, count: list.length, id: p?.id || null, name: p?.name || '', microservice: p?.microservice || '', locales: p?.locales || 0, host: p?.host || '' };
       },
-      /** Забрать задание переноса из открытой вкладки UCC. */
-      pull({ id, host, timeoutMs = 20000 } = {}) {
+      /** Ссылка UCC → { host, kind, id } или null. */
+      parseUrl: parseUccUrl,
+      /**
+       * Забрать письмо/пресет UCC по ссылке напрямую (вкладка UCC не нужна, нужен вход в UCC в этом браузере).
+       * Каждый раз свежее — без кеша.
+       */
+      async pullUrl(url) {
+        const ref = parseUccUrl(url);
+        if (!ref) throw new Error('Нужна ссылка вида https://ucc.int.iqoption.com/email-templates/4097/edit (или …/presets/121/edit)');
+        return transferFor(await collect(ref.id, ref.kind, ref.host));
+      },
+      /** Забрать задание переноса: сначала напрямую из UCC (свежее), не вышло — через открытую вкладку UCC. */
+      async pull({ id, host, kind = 'email', timeoutMs = 20000 } = {}) {
+        if (id && host) {
+          try { return transferFor(await collect(id, kind, host)); } catch (error) { if (/нет входа|не JSON/.test(error?.message || '')) throw error; }
+        }
+        return this.pullViaTab({ id, host, timeoutMs });
+      },
+      /** Через открытую вкладку UCC (старый путь). */
+      pullViaTab({ id, host, timeoutMs = 20000 } = {}) {
         const requestId = `pull-${now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('UCC не ответил: откройте письмо в UCC (вкладка должна быть открыта)')); }, timeoutMs);
@@ -1203,7 +1242,7 @@
           for (const m of data.messages || []) {
             after = Math.max(after, m.id); saveAfter(after);
             if (m.from !== 'claude') continue;
-            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.16.0' }).catch(() => {}); continue; }
+            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.17.0' }).catch(() => {}); continue; }
             await handle(m);
           }
         } catch {
@@ -1225,7 +1264,7 @@
         setTimeout(wait, 1000);
       }
     } catch {}
-    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.16.0' }).catch(() => {});
+    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.17.0' }).catch(() => {});
     loop();
   }
 

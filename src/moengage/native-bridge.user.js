@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.12.2
+// @version      0.12.3
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @require      https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/src/retkit-moengage.user.js
@@ -1105,7 +1105,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.12.2');
+    setTextContentIfChanged(version, 'v0.12.3');
     return true;
   }
 
@@ -2249,7 +2249,11 @@
     }
     const direct = findDirectLocaleControl(locale);
     if (direct?.type === 'select') setNativeSelect(direct.control, direct.option);
-    else if (direct?.type === 'click') direct.control.click();
+    else if (direct?.type === 'click') {
+      // Вкладка в конце длинного списка может быть за краем — сначала прокрутить к ней.
+      try { direct.control.scrollIntoView?.({ block: 'nearest', inline: 'center' }); } catch {}
+      direct.control.click();
+    }
     else {
       const trigger = findLocaleDropdownTrigger();
       if (!trigger) return { ok: false, reason: `MoEngage locale tab ${locale} was not found` };
@@ -2375,6 +2379,7 @@
     let out;
     let illustrations = 0;
     let alreadyRtl = false;
+    let frameFixed = false;
     try {
       out = engine.applyRtl(String(html || ''), {
         mode: 'document',
@@ -2382,6 +2387,7 @@
         onReport: (report) => {
           illustrations = Array.isArray(report?.illustrations) ? report.illustrations.length : 0;
           alreadyRtl = Boolean(report?.alreadyRtl);
+          frameFixed = Boolean(report?.frameFixed);
         },
       });
     } catch (error) {
@@ -2391,6 +2397,7 @@
       return null;
     }
     if (out === html) return { mode: 'document', html: out, totalCount: 0, alreadyRtl };
+    if (frameFixed) return { mode: 'document', html: out, totalCount: 1, blockCount: 0, sideCount: 0, illustrations: 0, frameFixed: true };
     const count = (value, re) => (String(value).match(re) || []).length;
     const blockCount = count(out, /\sdir="rtl"/g) - count(html, /\sdir="rtl"/g);
     const sideCount = count(out, /(?:padding|margin|border)-(?:left|right)|float\s*:|text-align\s*:\s*right/gi);
@@ -2461,7 +2468,9 @@
       beforeLength: currentHtml.length,
       afterLength: result.html.length,
     });
-    workspaceStatus(result.mode === 'document'
+    workspaceStatus(result.frameFixed
+      ? `RTL Fix · ${localeUiLabel(active) || 'locale'}: письмо уже арабское — снял dir="rtl" с html/body и внешнего каркаса (на Samsung письмо обрезалось). Сохраните кампанию. Ещё раз — вернуть как было`
+      : result.mode === 'document'
       ? `RTL Fix · ${localeUiLabel(active) || 'locale'}: письмо арабизировано — ${result.blockCount} блоков справа налево, ${result.sideCount} сторон отзеркалено${result.illustrations ? `, карточек с картинкой на фоне оставлено на месте: ${result.illustrations}` : ''}. Ещё раз — вернуть как было`
       : `RTL Fix applied${active ? ` · ${active}` : ''}: ${result.paragraphCount} p + ${result.cellCount} td + ${result.alignCount || 0} aligned containers`, 'ok');
     updateLocaleUi(false);
@@ -4848,7 +4857,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.12.2' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.12.3' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4874,7 +4883,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.12.2 loaded');
+    console.log('[RetKit] MoEngage bridge v0.12.3 loaded');
   }
 
   bootBridge();

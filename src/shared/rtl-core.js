@@ -974,6 +974,108 @@ function ensureTextRight(attrs) {
   return `${attrs} style="text-align: right;"`;
 }
 
+/* ─── Frame: wrappers that hold the whole email get NO dir ─────────────
+ * Samsung Mail (and some Android clients) lay out an RTL page from the
+ * right edge. With dir="rtl" on <html>/<body> or on the outer frame
+ * (table.body → td.center → table.container 580px), the 580px frame sticks
+ * out to the left and that part is cut off without scrolling — the Arabic
+ * email shows only half (reported 26.11, Samsung).
+ * So in document mode the frame keeps the default direction:
+ *   – <html>/<body>: lang only, no dir, no direction;
+ *   – an element is "frame" if it holds ALL visible text of the email
+ *     (the spine from body down to the section container), or it has a
+ *     fixed width ≥ 480px (width="580", width/min-width: 580px).
+ * Sections inside the frame get dir="rtl" as before, so the content still
+ * flows right-to-left.
+ */
+const FRAME_MIN_PX = 480;
+const TAG_RE_SOURCE = '<(\\/?)([a-z][\\w:-]*)([^>]*)>';
+
+function commentRanges(html) {
+  const ranges = [];
+  const re = /<!--[\s\S]*?-->/g;
+  let m;
+  while ((m = re.exec(html))) ranges.push([m.index, m.index + m[0].length]);
+  return ranges;
+}
+function inRanges(ranges, index) {
+  for (const [a, b] of ranges) { if (index < a) return false; if (index < b) return true; }
+  return false;
+}
+function isWideFixed(attrs) {
+  const w = String(attrs || '').match(/\bwidth\s*=\s*["']?(\d+)(?!\s*%)/i);
+  if (w && Number(w[1]) >= FRAME_MIN_PX) return true;
+  const style = readStyle(attrs);
+  for (const m of style.matchAll(/(?:^|[;\s])(?:min-)?width\s*:\s*(\d+)px/gi)) if (Number(m[1]) >= FRAME_MIN_PX) return true;
+  return false;
+}
+function hasVisibleText(chunk) {
+  return /\S/.test(String(chunk || '').replace(/&(?:nbsp|zwnj|zwj|#8203|#160|#xa0);/gi, ' ').replace(/[\s\u00a0\u200b-\u200d\u034f]+/g, ''));
+}
+/** Ordinals (count of opening tags, in document order) of frame elements. */
+function frameOrdinals(html) {
+  const comments = commentRanges(html);
+  const re = new RegExp(TAG_RE_SOURCE, 'gi');
+  const stack = []; // { tag, ord, hidden, skip }
+  const textIn = new Map(); // ord → text nodes inside
+  const wide = new Set();
+  const blocks = new Map(); // ord → tag
+  let total = 0;
+  let ord = -1;
+  let last = 0;
+  let m;
+  const countText = (chunk) => {
+    // Outside <body> (doctype, <!…> declarations) is not email text.
+    if (!stack.some((s) => s.tag === 'body')) return;
+    if (!hasVisibleText(String(chunk).replace(/<![^>]*>/g, ''))) return;
+    if (stack.some((s) => s.skip || s.hidden)) return;
+    total += 1;
+    for (const s of stack) textIn.set(s.ord, (textIn.get(s.ord) || 0) + 1);
+  };
+  while ((m = re.exec(html))) {
+    if (!inRanges(comments, last)) countText(html.slice(last, m.index).replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '').replace(/^[\s\S]*?-->/, ''));
+    last = re.lastIndex;
+    const [, closing, tag, attrs] = m;
+    const lower = tag.toLowerCase();
+    if (!closing) ord += 1;
+    if (inRanges(comments, m.index)) { if (!closing && DOC_BLOCK_TAGS.test(lower) && isWideFixed(attrs)) wide.add(ord); continue; }
+    if (closing) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].tag !== lower) continue;
+        stack.splice(i);
+        break;
+      }
+      continue;
+    }
+    if (VOID_TAGS.test(lower) || /\/\s*$/.test(attrs)) continue;
+    const hidden = /\bdisplay\s*:\s*none\b/i.test(readStyle(attrs)) || /\bmso-hide\s*:\s*all\b/i.test(readStyle(attrs));
+    const skip = /^(?:head|style|script|title)$/.test(lower);
+    stack.push({ tag: lower, ord, hidden, skip });
+    if (DOC_BLOCK_TAGS.test(lower)) { blocks.set(ord, lower); if (isWideFixed(attrs)) wide.add(ord); }
+  }
+  const frame = new Set(wide);
+  if (total > 0) for (const [o] of blocks) if (textIn.get(o) === total) frame.add(o);
+  return frame;
+}
+/** Already-arabized email from older builds: take dir off <html>/<body>/frame (Samsung cut-off). */
+function stripFrameDir(html) {
+  const frame = frameOrdinals(html);
+  let ord = -1;
+  let changed = false;
+  const out = String(html).replace(new RegExp(TAG_RE_SOURCE, 'gi'), (m, closing, tag, attrs) => {
+    if (closing) return m;
+    ord += 1;
+    const lower = tag.toLowerCase();
+    if (!(lower === 'html' || lower === 'body' || frame.has(ord))) return m;
+    let next = attrs.replace(/\sdir\s*=\s*(["']?)rtl\1/i, '');
+    if (lower === 'body') next = next.replace(/\bstyle\s*=\s*(["'])([\s\S]*?)\1/i, (_f, q, body) => `style=${q}${body.replace(/\s*direction\s*:\s*rtl\s*;?/gi, ' ').replace(/^\s+/, '')}${q}`);
+    if (next === attrs) return m;
+    changed = true;
+    return `<${tag}${next}>`;
+  });
+  return { html: out, changed };
+}
+
 function applyDocumentRtl(html, opts = {}) {
   const lang = String(opts.lang || 'ar').replace(/[^a-zA-Z_-]/g, '').replace('_', '-') || 'ar';
   const cssByClass = cssRulesByClass(html);
@@ -1006,8 +1108,11 @@ function applyDocumentRtl(html, opts = {}) {
   const stack = []; // open element tags; entries { tag, frozen }
   let frozenDepth = 0;
   const illustrations = [];
+  const frame = frameOrdinals(out);
+  let ord = -1;
   out = out.replace(/<(\/?)([a-z][\w:-]*)([^>]*)>/gi, (m, closing, tag, attrs) => {
     const lower = tag.toLowerCase();
+    if (!closing) ord += 1;
     if (/^(?:style|script)$/i.test(lower)) return m;
     if (closing) {
       for (let i = stack.length - 1; i >= 0; i -= 1) {
@@ -1034,14 +1139,11 @@ function applyDocumentRtl(html, opts = {}) {
       }
       if (/\balign\s*=/i.test(next)) next = flipAlignAttr(next);
       if (lower === 'html') {
+        // lang only: dir on <html>/<body>/frame cuts the email on Samsung (see frameOrdinals).
         next = setAttr(next, 'lang', lang, { overwrite: true });
-        next = setAttr(next, 'dir', 'rtl', { overwrite: true });
       } else if (lower === 'body') {
-        next = setAttr(next, 'dir', 'rtl', { overwrite: true });
-        if (/\bstyle\s*=/i.test(next)) {
-          if (!/\bdirection\s*:/i.test(next)) next = next.replace(/\bstyle\s*=\s*(["'])/i, (f) => `${f}direction: rtl; `);
-        } else next = `${next} style="direction: rtl;"`;
-      } else if (DOC_BLOCK_TAGS.test(lower)) {
+        // no dir, no direction — see above
+      } else if (DOC_BLOCK_TAGS.test(lower) && !frame.has(ord)) {
         next = setAttr(next, 'dir', 'rtl');
       }
     }
@@ -1059,10 +1161,18 @@ function applyDocumentRtl(html, opts = {}) {
 // An email that is already arabized as a whole: the RetKit document marker,
 // or dir="rtl" on <html>/<body> (a hand-made AR version, or ours after
 // MoEngage dropped the HTML comment). Such an email is left as it is.
+const RTL_DEFAULT_LANGUAGES_DOC = new Set(['ar', 'arc', 'dv', 'fa', 'he', 'ps', 'sd', 'ug', 'ur', 'yi']);
 function isArabizedDocument(html) {
   const source = String(html || '');
   if (getAppliedRtlMode(source) === 'document') return true;
-  return /<(?:html|body)\b[^>]*\bdir\s*=\s*(["']?)rtl\1/i.test(source);
+  if (/<(?:html|body)\b[^>]*\bdir\s*=\s*(["']?)rtl\1/i.test(source)) return true;
+  // Since 26.11 the document mode leaves <html>/<body> without dir (Samsung). If MoEngage
+  // dropped the marker comment: lang="ar|ur|fa|he…" on <html> + many dir="rtl" blocks.
+  const htmlLang = (source.match(/<html\b[^>]*\blang\s*=\s*["']?([a-z]{2,3})/i) || [])[1];
+  if (htmlLang && RTL_DEFAULT_LANGUAGES_DOC.has(htmlLang.toLowerCase())) {
+    return (source.match(/<(?:table|td|div|p|h[1-6])\b[^>]*\bdir\s*=\s*["']?rtl/gi) || []).length >= 3;
+  }
+  return false;
 }
 
 function applyRtl(html, opts = {}) {
@@ -1070,8 +1180,11 @@ function applyRtl(html, opts = {}) {
   const mode = normalizeRtlMode(opts);
   // Already arabized → never arabize again (any mode) and never error out.
   if (isArabizedDocument(html)) {
-    if (typeof opts.onReport === 'function') opts.onReport({ alreadyRtl: true, illustrations: [] });
-    return html;
+    // Old builds put dir on <html>/<body>/frame — the email is cut on Samsung.
+    // Take it off (only there); the rest of the arabization stays as is.
+    const repaired = opts.repairFrame === false ? { html, changed: false } : stripFrameDir(html);
+    if (typeof opts.onReport === 'function') opts.onReport({ alreadyRtl: true, frameFixed: repaired.changed, illustrations: [] });
+    return repaired.html;
   }
   const appliedMode = getAppliedRtlMode(html);
   if (appliedMode) {

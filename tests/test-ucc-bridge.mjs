@@ -154,7 +154,7 @@ const before = htmls.EN;
 bridgeApi.switchLocale = async () => true; // «переключилась», но active остаётся
 active = 'EN';
 const guard = await imp.agent({ apply: true, id: 15928 });
-assert.ok(guard.results.some((r) => r.locale === 'pt_PT' && !r.ok && /не открылась вкладка/.test(r.reason)));
+assert.ok(guard.results.some((r) => r.locale === 'pt_PT' && !r.ok && /не открыл вкладку/.test(r.reason)));
 bridgeApi.switchLocale = async (l) => { active = /^default$/i.test(l) ? 'EN' : l.toUpperCase(); return true; };
 
 // MoEngage переключил вкладку, но switch вернул false (как в живом пилоте 23.11) → пишем, вкладка верная
@@ -391,6 +391,67 @@ assert.ok(partial.lines.some((l) => l.includes('pt_PT') && l.includes('did not k
   await all.onclick();
   assert.equal(db.locales.find((l) => l.locale.short_name === 'en').html_body, '<p>EN2</p>');
   assert.match(alerts.at(-1), /Сохранено: 1/);
+}
+
+// 11. MoEngage: перенос по ссылке UCC (вкладка UCC не нужна), каждый раз свежее; провал локали виден сразу и повторяется
+{
+  let ver = 1;
+  const remote = () => ({ ...tpl, id: 5555, name: 'fraud', locales: [
+    { locale: { short_name: 'en' }, subject: `Hold v${ver}`, html_body: `<p>EN v${ver}</p>` },
+    { locale: { short_name: 'th' }, subject: `TH v${ver}`, html_body: `<p>TH v${ver}</p>` },
+  ] });
+  const xhrUrls = [];
+  let act = 'EN'; const mhtml = {}; const msubj = {};
+  let thBroken = true;
+  const api2 = {
+    listLocales: async () => ['EN', 'EN_US', 'TH_TH'],
+    getActiveLocale: () => act, getNativeTabLocale: () => act,
+    switchLocale: async (l) => { const want = /^default$/i.test(l) ? 'EN' : l.toUpperCase(); if (want === 'TH_TH' && thBroken) return false; act = want; return true; },
+    setLocaleHtmlStable: async (l, html) => { mhtml[act] = html; return { ok: true }; },
+    setSubject: (x) => { msubj[act] = x; return true; }, getSubject: () => msubj[act] || '',
+  };
+  const m2 = tab('dashboard-02.moengage.com', '/v4/email/create/event-trigger/6b0448756ba73a2a764d8d40', {
+    __RetKitMoEngageBridgeApi: api2, __RetKitMoEngageCore: { flushBeforeLocaleSwitch: () => ({ ok: true }), setMultiLocaleBusy() {} },
+    location: { host: 'dashboard-02.moengage.com', pathname: '/v4/email/create/event-trigger/6b0448756ba73a2a764d8d40', href: 'https://dashboard-02.moengage.com/v4/email/create/event-trigger/6b0448756ba73a2a764d8d40' },
+    localStorage: (() => { const m = {}; return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); } }; })(),
+    GM_xmlhttpRequest: (o) => { xhrUrls.push(o.url); const path = o.url.replace(/^https:\/\/[^/]+/, ''); const data = path === '/api/email/templates/5555' ? remote() : (path.startsWith('/api/email/senders') ? [{ id: 1, email: 'noreply@iqoption.com' }] : []); setTimeout(() => o.onload({ status: 200, responseText: JSON.stringify(data) }), 0); },
+  });
+  m2.sandbox.document.head = m2.sandbox.document.createElement('head');
+  vm.runInContext(importSrc, m2.sandbox);
+  const imp2 = m2.sandbox.__RetKitUccImport;
+  await imp2.open();
+  const nodes = () => m2.dom.nodes.filter((n) => !n.removed);
+  const input = nodes().find((n) => n.tag === 'input');
+  assert.ok(input, 'в окне есть поле для ссылки UCC');
+  input.value = 'https://ucc.int.iqoption.com/email-templates/5555/edit';
+  await input.listeners.input();
+  await new Promise((r) => setTimeout(r, 450));
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.ok(xhrUrls.some((u) => u === 'https://ucc.int.iqoption.com/api/email/templates/5555'), 'письмо читается напрямую из UCC по ссылке');
+  const goBtn = () => nodes().filter((n) => n.tag === 'button' && typeof n.onclick === 'function' && /Перенести|Повторить|Перелить/.test(n.textContent)).at(-1);
+  assert.match(goBtn().textContent, /Перенести 3 лок/);
+  ver = 2; // в UCC поправили, пока окно открыто
+  await goBtn().onclick();
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.match(mhtml.EN_US, /EN v2/, 'ушло свежее из UCC, а не то, что прочитали при открытии окна');
+  const texts = () => nodes().map((n) => n.textContent || '');
+  assert.ok(texts().some((t) => /^th_TH: MoEngage не открыл вкладку th_TH/.test(t)), 'причина провала видна сразу, без наведения');
+  assert.ok(texts().some((t) => /сохраните кампанию в MoEngage/.test(t)), 'напоминание сохранить кампанию');
+  assert.match(goBtn().textContent, /Повторить неудавшиеся \(1\)/);
+  thBroken = false; ver = 3;
+  await goBtn().onclick();
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.match(mhtml.TH_TH, /TH v3/, 'повтор неудавшейся локали — свежим кодом');
+  assert.match(mhtml.EN_US, /EN v2/, 'повтор трогает только неудавшиеся');
+  assert.match(goBtn().textContent, /Перелить ещё раз/);
+  ver = 4;
+  await goBtn().onclick();
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.match(mhtml.EN_US, /EN v4/, 'повторный перелив работает');
+  // Открыли окно снова — ссылка запомнена для этой кампании
+  await imp2.open(); await imp2.open();
+  const input2 = nodes().filter((n) => n.tag === 'input').at(-1);
+  assert.equal(input2.value, 'https://ucc.int.iqoption.com/email-templates/5555/edit');
 }
 
 console.log('✓ ucc bridge: две вкладки через хранилище TM, присутствие, задание, перенос локалей + Subject + отправитель, ошибки по локали, только GET');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.12.2
+// @version      0.12.3
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -3324,7 +3324,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.12.2</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.12.3</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3349,7 +3349,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.12.2',
+        version: '0.12.3',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -4930,7 +4930,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.12.2 loaded');
+    console.log('[RetKit] MoEngage workspace v0.12.3 loaded');
   }
 
   boot();
@@ -6757,6 +6757,108 @@ function ensureTextRight(attrs) {
   return `${attrs} style="text-align: right;"`;
 }
 
+/* ─── Frame: wrappers that hold the whole email get NO dir ─────────────
+ * Samsung Mail (and some Android clients) lay out an RTL page from the
+ * right edge. With dir="rtl" on <html>/<body> or on the outer frame
+ * (table.body → td.center → table.container 580px), the 580px frame sticks
+ * out to the left and that part is cut off without scrolling — the Arabic
+ * email shows only half (reported 26.11, Samsung).
+ * So in document mode the frame keeps the default direction:
+ *   – <html>/<body>: lang only, no dir, no direction;
+ *   – an element is "frame" if it holds ALL visible text of the email
+ *     (the spine from body down to the section container), or it has a
+ *     fixed width ≥ 480px (width="580", width/min-width: 580px).
+ * Sections inside the frame get dir="rtl" as before, so the content still
+ * flows right-to-left.
+ */
+const FRAME_MIN_PX = 480;
+const TAG_RE_SOURCE = '<(\\/?)([a-z][\\w:-]*)([^>]*)>';
+
+function commentRanges(html) {
+  const ranges = [];
+  const re = /<!--[\s\S]*?-->/g;
+  let m;
+  while ((m = re.exec(html))) ranges.push([m.index, m.index + m[0].length]);
+  return ranges;
+}
+function inRanges(ranges, index) {
+  for (const [a, b] of ranges) { if (index < a) return false; if (index < b) return true; }
+  return false;
+}
+function isWideFixed(attrs) {
+  const w = String(attrs || '').match(/\bwidth\s*=\s*["']?(\d+)(?!\s*%)/i);
+  if (w && Number(w[1]) >= FRAME_MIN_PX) return true;
+  const style = readStyle(attrs);
+  for (const m of style.matchAll(/(?:^|[;\s])(?:min-)?width\s*:\s*(\d+)px/gi)) if (Number(m[1]) >= FRAME_MIN_PX) return true;
+  return false;
+}
+function hasVisibleText(chunk) {
+  return /\S/.test(String(chunk || '').replace(/&(?:nbsp|zwnj|zwj|#8203|#160|#xa0);/gi, ' ').replace(/[\s\u00a0\u200b-\u200d\u034f]+/g, ''));
+}
+/** Ordinals (count of opening tags, in document order) of frame elements. */
+function frameOrdinals(html) {
+  const comments = commentRanges(html);
+  const re = new RegExp(TAG_RE_SOURCE, 'gi');
+  const stack = []; // { tag, ord, hidden, skip }
+  const textIn = new Map(); // ord → text nodes inside
+  const wide = new Set();
+  const blocks = new Map(); // ord → tag
+  let total = 0;
+  let ord = -1;
+  let last = 0;
+  let m;
+  const countText = (chunk) => {
+    // Outside <body> (doctype, <!…> declarations) is not email text.
+    if (!stack.some((s) => s.tag === 'body')) return;
+    if (!hasVisibleText(String(chunk).replace(/<![^>]*>/g, ''))) return;
+    if (stack.some((s) => s.skip || s.hidden)) return;
+    total += 1;
+    for (const s of stack) textIn.set(s.ord, (textIn.get(s.ord) || 0) + 1);
+  };
+  while ((m = re.exec(html))) {
+    if (!inRanges(comments, last)) countText(html.slice(last, m.index).replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '').replace(/^[\s\S]*?-->/, ''));
+    last = re.lastIndex;
+    const [, closing, tag, attrs] = m;
+    const lower = tag.toLowerCase();
+    if (!closing) ord += 1;
+    if (inRanges(comments, m.index)) { if (!closing && DOC_BLOCK_TAGS.test(lower) && isWideFixed(attrs)) wide.add(ord); continue; }
+    if (closing) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].tag !== lower) continue;
+        stack.splice(i);
+        break;
+      }
+      continue;
+    }
+    if (VOID_TAGS.test(lower) || /\/\s*$/.test(attrs)) continue;
+    const hidden = /\bdisplay\s*:\s*none\b/i.test(readStyle(attrs)) || /\bmso-hide\s*:\s*all\b/i.test(readStyle(attrs));
+    const skip = /^(?:head|style|script|title)$/.test(lower);
+    stack.push({ tag: lower, ord, hidden, skip });
+    if (DOC_BLOCK_TAGS.test(lower)) { blocks.set(ord, lower); if (isWideFixed(attrs)) wide.add(ord); }
+  }
+  const frame = new Set(wide);
+  if (total > 0) for (const [o] of blocks) if (textIn.get(o) === total) frame.add(o);
+  return frame;
+}
+/** Already-arabized email from older builds: take dir off <html>/<body>/frame (Samsung cut-off). */
+function stripFrameDir(html) {
+  const frame = frameOrdinals(html);
+  let ord = -1;
+  let changed = false;
+  const out = String(html).replace(new RegExp(TAG_RE_SOURCE, 'gi'), (m, closing, tag, attrs) => {
+    if (closing) return m;
+    ord += 1;
+    const lower = tag.toLowerCase();
+    if (!(lower === 'html' || lower === 'body' || frame.has(ord))) return m;
+    let next = attrs.replace(/\sdir\s*=\s*(["']?)rtl\1/i, '');
+    if (lower === 'body') next = next.replace(/\bstyle\s*=\s*(["'])([\s\S]*?)\1/i, (_f, q, body) => `style=${q}${body.replace(/\s*direction\s*:\s*rtl\s*;?/gi, ' ').replace(/^\s+/, '')}${q}`);
+    if (next === attrs) return m;
+    changed = true;
+    return `<${tag}${next}>`;
+  });
+  return { html: out, changed };
+}
+
 function applyDocumentRtl(html, opts = {}) {
   const lang = String(opts.lang || 'ar').replace(/[^a-zA-Z_-]/g, '').replace('_', '-') || 'ar';
   const cssByClass = cssRulesByClass(html);
@@ -6789,8 +6891,11 @@ function applyDocumentRtl(html, opts = {}) {
   const stack = []; // open element tags; entries { tag, frozen }
   let frozenDepth = 0;
   const illustrations = [];
+  const frame = frameOrdinals(out);
+  let ord = -1;
   out = out.replace(/<(\/?)([a-z][\w:-]*)([^>]*)>/gi, (m, closing, tag, attrs) => {
     const lower = tag.toLowerCase();
+    if (!closing) ord += 1;
     if (/^(?:style|script)$/i.test(lower)) return m;
     if (closing) {
       for (let i = stack.length - 1; i >= 0; i -= 1) {
@@ -6817,14 +6922,11 @@ function applyDocumentRtl(html, opts = {}) {
       }
       if (/\balign\s*=/i.test(next)) next = flipAlignAttr(next);
       if (lower === 'html') {
+        // lang only: dir on <html>/<body>/frame cuts the email on Samsung (see frameOrdinals).
         next = setAttr(next, 'lang', lang, { overwrite: true });
-        next = setAttr(next, 'dir', 'rtl', { overwrite: true });
       } else if (lower === 'body') {
-        next = setAttr(next, 'dir', 'rtl', { overwrite: true });
-        if (/\bstyle\s*=/i.test(next)) {
-          if (!/\bdirection\s*:/i.test(next)) next = next.replace(/\bstyle\s*=\s*(["'])/i, (f) => `${f}direction: rtl; `);
-        } else next = `${next} style="direction: rtl;"`;
-      } else if (DOC_BLOCK_TAGS.test(lower)) {
+        // no dir, no direction — see above
+      } else if (DOC_BLOCK_TAGS.test(lower) && !frame.has(ord)) {
         next = setAttr(next, 'dir', 'rtl');
       }
     }
@@ -6842,10 +6944,18 @@ function applyDocumentRtl(html, opts = {}) {
 // An email that is already arabized as a whole: the RetKit document marker,
 // or dir="rtl" on <html>/<body> (a hand-made AR version, or ours after
 // MoEngage dropped the HTML comment). Such an email is left as it is.
+const RTL_DEFAULT_LANGUAGES_DOC = new Set(['ar', 'arc', 'dv', 'fa', 'he', 'ps', 'sd', 'ug', 'ur', 'yi']);
 function isArabizedDocument(html) {
   const source = String(html || '');
   if (getAppliedRtlMode(source) === 'document') return true;
-  return /<(?:html|body)\b[^>]*\bdir\s*=\s*(["']?)rtl\1/i.test(source);
+  if (/<(?:html|body)\b[^>]*\bdir\s*=\s*(["']?)rtl\1/i.test(source)) return true;
+  // Since 26.11 the document mode leaves <html>/<body> without dir (Samsung). If MoEngage
+  // dropped the marker comment: lang="ar|ur|fa|he…" on <html> + many dir="rtl" blocks.
+  const htmlLang = (source.match(/<html\b[^>]*\blang\s*=\s*["']?([a-z]{2,3})/i) || [])[1];
+  if (htmlLang && RTL_DEFAULT_LANGUAGES_DOC.has(htmlLang.toLowerCase())) {
+    return (source.match(/<(?:table|td|div|p|h[1-6])\b[^>]*\bdir\s*=\s*["']?rtl/gi) || []).length >= 3;
+  }
+  return false;
 }
 
 function applyRtl(html, opts = {}) {
@@ -6853,8 +6963,11 @@ function applyRtl(html, opts = {}) {
   const mode = normalizeRtlMode(opts);
   // Already arabized → never arabize again (any mode) and never error out.
   if (isArabizedDocument(html)) {
-    if (typeof opts.onReport === 'function') opts.onReport({ alreadyRtl: true, illustrations: [] });
-    return html;
+    // Old builds put dir on <html>/<body>/frame — the email is cut on Samsung.
+    // Take it off (only there); the rest of the arabization stays as is.
+    const repaired = opts.repairFrame === false ? { html, changed: false } : stripFrameDir(html);
+    if (typeof opts.onReport === 'function') opts.onReport({ alreadyRtl: true, frameFixed: repaired.changed, illustrations: [] });
+    return repaired.html;
   }
   const appliedMode = getAppliedRtlMode(html);
   if (appliedMode) {
@@ -7327,7 +7440,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.12.2',
+          clientVersion: '0.12.3',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -7770,12 +7883,17 @@ module.exports = { isRtlLocale, applyRtl };
     const want = localeKey(mo);
     const current = () => { try { return localeKey(a.getNativeTabLocale?.() || a.getActiveLocale?.() || ''); } catch { return ''; } };
     if (current() === want) return;
-    let ok = false;
-    try { ok = await a.switchLocale(mo); } catch {}
-    for (let i = 0; i < 10 && current() !== want; i += 1) await wait(200);
-    const now = current();
-    if (now === want || (!now && ok)) return;
-    throw new Error(`не открылась вкладка ${mo}${now ? ` (открыта ${now})` : ''} — не пишу`);
+    // MoEngage иногда не успевает перерисовать вкладку (длинный список локалей, тяжёлый HTML) —
+    // до 3 попыток с ожиданием подольше. В чужую вкладку всё равно не пишем.
+    let ok = false; let now = '';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try { ok = await a.switchLocale(mo, { timeoutMs: 6000 }); } catch { ok = false; }
+      for (let i = 0; i < 15 && current() !== want; i += 1) await wait(200);
+      now = current();
+      if (now === want || (!now && ok)) return;
+      await wait(600);
+    }
+    throw new Error(`MoEngage не открыл вкладку ${mo}${now ? ` (открыта ${now})` : ''} — не пишу. Откройте ${mo} руками и нажмите «Повторить неудавшиеся»`);
   }
 
   let running = false;
@@ -7881,6 +7999,10 @@ module.exports = { isRtlLocale, applyRtl };
       #${POP_ID} .u-go{flex:1;background:#2563eb;border:0;color:#fff;border-radius:8px;padding:9px 12px;font:600 12px/1 inherit;cursor:pointer}
       #${POP_ID} .u-go:disabled{background:#334155;cursor:default}
       #${POP_ID} .u-spin{color:#8a98ad}
+      #${POP_ID} .u-in{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #2a3647;background:#0a111c;color:#e6edf7;font:12px/1.3 ui-monospace,Menlo,monospace;outline:none}
+      #${POP_ID} .u-in:focus{border-color:#3b82f6}
+      #${POP_ID} .u-mail.u-mini{width:auto;display:inline-flex;margin:0;padding:4px 8px}
+      #${POP_ID} .u-save{background:#3b2f12;border:1px solid #92400e;color:#fde68a;border-radius:8px;padding:7px 9px;margin-top:8px;font-weight:600}
       .rk-ucc-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}
     `;
     root.document.head.appendChild(s);
@@ -7893,8 +8015,24 @@ module.exports = { isRtlLocale, applyRtl };
   }
   function closePop() { root.document.getElementById(POP_ID)?.remove(); }
 
-  let selected = null; // { id, host }
-  let cached = null;   // { key, transfer }
+  // Источник: ссылка на письмо/пресет UCC (вставили сами или выбрали открытую вкладку UCC).
+  // Запоминается на эту кампанию MoEngage — открыли снова, источник тот же, «Перенести» — и всё.
+  const campaignId = () => (String(root.location?.href || '').match(/[0-9a-f]{24}/i) || [''])[0];
+  const SRC_KEY = () => `retkit-mo-ucc-src:${campaignId() || 'none'}`;
+  const loadSrc = () => { try { return root.localStorage?.getItem(SRC_KEY()) || ''; } catch { return ''; } };
+  const saveSrc = (url) => { try { root.localStorage?.setItem(SRC_KEY(), url); } catch {} };
+  const tabUrl = (t) => t.url || `https://${t.host}/${t.kind === 'preset' ? 'presets' : 'email-templates'}/${t.id}/edit`;
+  let srcUrl = '';
+
+  /** Свежее письмо из UCC — всегда заново, без кеша (иначе перезаливается старое). */
+  async function pullFresh(url) {
+    const l = link();
+    if (!l) throw new Error('Нет моста UCC — установите RetKit UCC Export 0.17+');
+    if (l.pullUrl) return l.pullUrl(url);
+    const ref = l.parseUrl?.(url) || null;
+    if (!ref) throw new Error('Нужна ссылка на письмо UCC');
+    return l.pull({ id: ref.id, host: ref.host });
+  }
 
   async function open(pushed = null) {
     const existing = root.document.getElementById(POP_ID);
@@ -7903,10 +8041,6 @@ module.exports = { isRtlLocale, applyRtl };
     injectStyle();
     const pop = h('div'); pop.id = POP_ID;
     root.document.body.appendChild(pop);
-    if (pushed?.transfer) {
-      selected = { id: pushed.transfer.id, host: pushed.transfer.host };
-      cached = { key: `${pushed.transfer.host}#${pushed.transfer.id}`, transfer: pushed.transfer };
-    }
     await render(pop, pushed);
   }
 
@@ -7917,93 +8051,129 @@ module.exports = { isRtlLocale, applyRtl };
     pop.append(head);
     const s = status();
     const sec = h('div', 'u-sec'); pop.append(sec);
-    if (!pushed && (!s.linkInstalled || !s.tabs.length)) {
-      sec.append(h('div', 'u-err', s.linkInstalled ? 'В UCC не открыто ни одного письма. Откройте письмо в UCC — оно появится здесь.' : s.line));
-      return;
-    }
-    if (!pushed) {
-      if (!selected || !s.tabs.some((t) => String(t.id) === String(selected.id) && t.host === selected.host)) selected = { id: s.tabs[0].id, host: s.tabs[0].host };
-      sec.append(h('div', 'u-cap', s.tabs.length > 1 ? `Откуда (открыто в UCC: ${s.tabs.length})` : 'Откуда'));
-      for (const t of s.tabs) {
-        const b = h('button', `u-mail${String(t.id) === String(selected.id) && t.host === selected.host ? ' on' : ''}`);
-        b.append(h('b', null, t.name || `#${t.id}`), h('span', `u-tag${t.env === 'INT' ? ' int' : ''}`, t.env), h('span', 'u-tag', t.microservice || '—'), h('span', 'u-tag', `${t.locales || '?'} лок.`));
-        b.addEventListener('click', () => { if (running) return; selected = { id: t.id, host: t.host }; cached = null; render(pop); });
-        sec.append(b);
-      }
-    } else {
+    if (!s.linkInstalled) { sec.append(h('div', 'u-err', s.line)); return; }
+    const body = h('div', 'u-sec'); pop.append(body);
+    const foot = h('div', 'u-foot'); pop.append(foot);
+    const go = h('button', 'u-go', 'Вставьте ссылку UCC'); go.disabled = true; foot.append(go);
+
+    if (pushed?.transfer) {
       sec.append(h('div', 'u-cap', 'Откуда (выбрано в UCC)'));
       const b = h('div', 'u-mail on');
       b.append(h('b', null, pushed.transfer.name), h('span', `u-tag${envOf(pushed.transfer.host) === 'INT' ? ' int' : ''}`, envOf(pushed.transfer.host)), h('span', 'u-tag', pushed.transfer.microservice || '—'));
       sec.append(b);
+      await showPlan(pushed.transfer);
+      return;
     }
-    const body = h('div', 'u-sec'); pop.append(body);
-    const foot = h('div', 'u-foot'); pop.append(foot);
-    const go = h('button', 'u-go', 'Читаю письмо…'); go.disabled = true; foot.append(go);
-    let transfer; let pl;
-    try {
-      const key = `${selected.host}#${selected.id}`;
-      if (cached?.key !== key) {
-        body.append(h('div', 'u-spin', 'Забираю из UCC…'));
-        cached = { key, transfer: await link().pull({ id: selected.id, host: selected.host }) };
-        body.textContent = '';
+
+    sec.append(h('div', 'u-cap', 'Откуда: ссылка на письмо или пресет UCC'));
+    const input = h('input', 'u-in');
+    input.placeholder = 'https://ucc.int.iqoption.com/email-templates/4097/edit';
+    input.value = srcUrl || loadSrc() || (s.tabs.length === 1 ? tabUrl(s.tabs[0]) : '');
+    sec.append(input);
+    if (s.tabs.length) {
+      sec.append(h('div', 'u-note', 'Открыто в UCC:'));
+      const row = h('div', 'u-chips');
+      for (const t of s.tabs) {
+        const b = h('button', 'u-mail u-mini');
+        b.append(h('span', `u-tag${t.env === 'INT' ? ' int' : ''}`, t.env));
+        if (t.kind === 'preset') b.append(h('span', 'u-tag', 'пресет'));
+        b.append(h('b', null, t.name || `#${t.id}`), h('span', 'u-tag', `#${t.id}`));
+        b.addEventListener('click', () => { if (running) return; input.value = tabUrl(t); check(); });
+        row.append(b);
       }
-      transfer = cached.transfer;
-      pl = await plan(transfer);
-    } catch (error) {
+      sec.append(row);
+    }
+    let timer = 0;
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(check, 400); });
+    let token = 0;
+    async function check() {
+      const url = input.value.trim();
+      const my = ++token;
       body.textContent = '';
-      body.append(h('div', 'u-err', error?.message || String(error)));
-      go.disabled = false; go.textContent = 'Повторить';
-      go.onclick = () => { cached = null; render(pop, pushed); };
-      reportPush(pushed, { state: 'error', error: error?.message || String(error) });
-      return;
-    }
-    body.append(h('div', 'u-cap', 'Куда: локали этого письма MoEngage'));
-    const chips = h('div', 'u-chips'); body.append(chips);
-    const chipBy = new Map();
-    for (const l of transfer.locales) {
-      const miss = pl.missing.includes(l.mo);
-      const c = h('span', `u-chip${miss ? ' miss' : ''}`, l.mo);
-      c.title = miss ? 'Такой локали нет в этом письме MoEngage — не переносится' : 'HTML и Subject будут заменены';
-      chipBy.set(l.mo, c); chips.append(c);
-    }
-    const notes = [];
-    if (pl.missing.length) notes.push(`пунктир — нет в этом письме MoEngage`);
-    if (pl.skipped.length) notes.push(`ещё ${pl.skipped.length} лок. UCC нет в MoEngage (${pl.skipped.join(', ')})`);
-    if (notes.length) body.append(h('div', 'u-note', notes.join(' · ')));
-    if (pl.empty.length) body.append(h('div', 'u-warn', `Пустые в UCC: ${pl.empty.join(', ')}`));
-    if (pl.footerLeftovers.length) body.append(h('div', 'u-err', `Футер не заменён: ${pl.footerLeftovers.join(', ')}`));
-    const out = h('div'); body.append(out);
-    const run = async () => {
-      go.disabled = true; go.textContent = 'Переношу…';
-      out.textContent = '';
-      reportPush(pushed, { state: 'running', done: 0, total: pl.write.length });
-      let done = 0;
+      if (!url) { go.disabled = true; go.textContent = 'Вставьте ссылку UCC'; return; }
+      if (!link().parseUrl?.(url) && !/^\d+$/.test(url)) { body.append(h('div', 'u-warn', 'Нужна ссылка вида …/email-templates/4097/edit или …/presets/121/edit')); go.disabled = true; go.textContent = 'Вставьте ссылку UCC'; return; }
+      go.disabled = true; go.textContent = 'Читаю из UCC…';
       try {
-        const res = await apply(transfer, {
-          onLocale: (mo, st, title) => {
-            const c = chipBy.get(mo); if (c) { c.className = `u-chip ${st}`; if (title) c.title = title; }
-            if (st === 'ok' || st === 'fail') { done += 1; reportPush(pushed, { state: 'running', done, total: transfer.locales.length, last: `${mo}: ${st === 'ok' ? '✓' : `✕ ${title || ''}`}` }); }
-          },
-        });
-        out.append(h('div', res.failed ? 'u-warn' : 'u-ok', res.failed ? `Перенесено ${res.written} из ${res.results.length}. Наведите на красную локаль — там причина.` : `Готово: ${res.written} лок. Проверьте и сохраните кампанию.`));
-        reportPush(pushed, { state: 'done', ok: res.written, failed: res.failed, lines: res.lines });
-        go.textContent = 'Закрыть'; go.disabled = false; go.onclick = closePop;
+        const transfer = await pullFresh(url);
+        if (my !== token) return;
+        srcUrl = url; saveSrc(url);
+        await showPlan(transfer, url);
       } catch (error) {
-        out.append(h('div', 'u-err', error?.message || String(error)));
-        reportPush(pushed, { state: 'error', error: error?.message || String(error) });
-        go.textContent = 'Повторить'; go.disabled = false;
-        go.onclick = () => { cached = null; render(pop, pushed); };
+        if (my !== token) return;
+        body.append(h('div', 'u-err', error?.message || String(error)));
+        go.disabled = false; go.textContent = 'Повторить'; go.onclick = check;
       }
-    };
-    if (!pl.write.length) {
-      go.textContent = 'Нет подходящих локалей'; go.disabled = true;
-      reportPush(pushed, { state: 'error', error: 'В письме MoEngage нет нужных локалей' });
-      return;
     }
-    go.disabled = false;
-    go.textContent = `Перенести ${pl.write.length} лок.`;
-    go.onclick = run;
-    if (pushed?.auto) run(); // запуск выбран в UCC — человек уже нажал
+    if (input.value) check();
+
+    async function showPlan(transfer, url = '') {
+      body.textContent = '';
+      let pl;
+      try { pl = await plan(transfer); } catch (error) { body.append(h('div', 'u-err', error?.message || String(error))); go.disabled = false; go.textContent = 'Повторить'; go.onclick = () => (url ? check() : render(pop, pushed)); reportPush(pushed, { state: 'error', error: error?.message || String(error) }); return; }
+      const src = h('div', 'u-mail on');
+      src.append(h('b', null, transfer.name), h('span', `u-tag${envOf(transfer.host) === 'INT' ? ' int' : ''}`, envOf(transfer.host)), h('span', 'u-tag', transfer.microservice || '—'), h('span', 'u-tag', `${transfer.locales.length} лок.`));
+      if (url) body.append(src);
+      body.append(h('div', 'u-cap', 'Куда: локали этого письма MoEngage'));
+      const chips = h('div', 'u-chips'); body.append(chips);
+      const chipBy = new Map();
+      for (const l of transfer.locales) {
+        const miss = pl.missing.includes(l.mo);
+        const c = h('span', `u-chip${miss ? ' miss' : ''}`, l.mo);
+        c.title = miss ? 'Такой локали нет в этом письме MoEngage — не переносится' : 'HTML и Subject будут заменены';
+        chipBy.set(l.mo, c); chips.append(c);
+      }
+      const notes = [];
+      if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage («+ Locale»)');
+      if (pl.skipped.length) notes.push(`ещё ${pl.skipped.length} лок. UCC нет в MoEngage (${pl.skipped.join(', ')})`);
+      if (notes.length) body.append(h('div', 'u-note', notes.join(' · ')));
+      if (pl.empty.length) body.append(h('div', 'u-warn', `Пустые в UCC: ${pl.empty.join(', ')}`));
+      if (pl.footerLeftovers.length) body.append(h('div', 'u-err', `Футер не заменён: ${pl.footerLeftovers.join(', ')}`));
+      const out = h('div'); body.append(out);
+      const run = async (only = null) => {
+        go.disabled = true; go.textContent = 'Беру свежее из UCC…';
+        out.textContent = '';
+        let fresh = transfer;
+        // Прямо перед записью — ещё раз из UCC: поправили там, пока окно было открыто, — уйдёт новое.
+        if (url) { try { fresh = await pullFresh(url); } catch (error) { out.append(h('div', 'u-err', `Не прочитал UCC: ${error?.message || error}`)); go.disabled = false; go.textContent = 'Повторить'; go.onclick = () => run(only); return; } }
+        if (only) fresh = { ...fresh, locales: fresh.locales.filter((l) => only.includes(l.mo)) };
+        go.textContent = 'Переношу…';
+        reportPush(pushed, { state: 'running', done: 0, total: pl.write.length });
+        let done = 0;
+        try {
+          const res = await apply(fresh, {
+            onLocale: (mo, st, title) => {
+              const c = chipBy.get(mo); if (c) { c.className = `u-chip ${st}`; if (title) c.title = title; }
+              if (st === 'ok' || st === 'fail') { done += 1; reportPush(pushed, { state: 'running', done, total: fresh.locales.length, last: `${mo}: ${st === 'ok' ? '✓' : `✕ ${title || ''}`}` }); }
+            },
+          });
+          const failed = res.results.filter((r) => !r.ok && r.reason !== 'нет в письме');
+          if (failed.length) {
+            out.append(h('div', 'u-warn', `Перенесено ${res.written} из ${res.results.length}. Не вышло:`));
+            for (const f of failed) out.append(h('div', 'u-err', `${f.locale}: ${f.reason}`));
+          } else {
+            out.append(h('div', 'u-ok', `✓ Перенесено ${res.written} лок.`));
+          }
+          if (res.written) out.append(h('div', 'u-save', '⚠ Теперь сохраните кампанию в MoEngage (Save as draft / Next). Без сохранения MoEngage при следующем открытии покажет старое письмо.'));
+          reportPush(pushed, { state: 'done', ok: res.written, failed: res.failed, lines: res.lines });
+          go.disabled = false;
+          if (failed.length) { go.textContent = `↻ Повторить неудавшиеся (${failed.length})`; go.onclick = () => run(failed.map((f) => f.locale)); }
+          else { go.textContent = url ? '↻ Перелить ещё раз' : 'Закрыть'; go.onclick = url ? () => run() : closePop; }
+        } catch (error) {
+          out.append(h('div', 'u-err', error?.message || String(error)));
+          reportPush(pushed, { state: 'error', error: error?.message || String(error) });
+          go.textContent = 'Повторить'; go.disabled = false; go.onclick = () => run(only);
+        }
+      };
+      if (!pl.write.length) {
+        go.textContent = 'Нет подходящих локалей'; go.disabled = true;
+        reportPush(pushed, { state: 'error', error: 'В письме MoEngage нет нужных локалей' });
+        return;
+      }
+      go.disabled = false;
+      go.textContent = `Перенести ${pl.write.length} лок.`;
+      go.onclick = () => run();
+      if (pushed?.auto) run(); // запуск выбран в UCC — человек уже нажал
+    }
   }
 
   function reportPush(pushed, patch) {
@@ -8016,8 +8186,8 @@ module.exports = { isRtlLocale, applyRtl };
   function paint() {
     const s = status();
     const ready = s.linkInstalled && s.tabs.length > 0;
-    const text = !s.linkInstalled ? 'UCC: нет моста' : (!ready ? 'UCC: нет письма' : (s.tabs.length > 1 ? `Из UCC · ${s.tabs.length} письма` : `Из UCC · ${s.tabs[0].name || s.tabs[0].id}`));
-    const title = ready ? `${s.tabs.map((t) => t.label).join('\n')}\nНажмите — меню переноса в это письмо MoEngage` : s.line;
+    const text = !s.linkInstalled ? 'UCC: нет моста' : (!ready ? 'Из UCC · по ссылке' : (s.tabs.length > 1 ? `Из UCC · ${s.tabs.length} письма` : `Из UCC · ${s.tabs[0].name || s.tabs[0].id}`));
+    const title = s.linkInstalled ? `${s.tabs.map((t) => t.label).join('\n')}${s.tabs.length ? '\n' : ''}Нажмите — вставьте ссылку на письмо/пресет UCC и перенесите в это письмо MoEngage` : s.line;
     const fill = (b) => {
       b.textContent = '';
       const dot = h('span', 'rk-ucc-dot'); dot.style.background = ready ? '#4ade80' : '#64748b';
@@ -10696,7 +10866,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.12.2');
+    setTextContentIfChanged(version, 'v0.12.3');
     return true;
   }
 
@@ -11840,7 +12010,11 @@ module.exports = { isRtlLocale, applyRtl };
     }
     const direct = findDirectLocaleControl(locale);
     if (direct?.type === 'select') setNativeSelect(direct.control, direct.option);
-    else if (direct?.type === 'click') direct.control.click();
+    else if (direct?.type === 'click') {
+      // Вкладка в конце длинного списка может быть за краем — сначала прокрутить к ней.
+      try { direct.control.scrollIntoView?.({ block: 'nearest', inline: 'center' }); } catch {}
+      direct.control.click();
+    }
     else {
       const trigger = findLocaleDropdownTrigger();
       if (!trigger) return { ok: false, reason: `MoEngage locale tab ${locale} was not found` };
@@ -11966,6 +12140,7 @@ module.exports = { isRtlLocale, applyRtl };
     let out;
     let illustrations = 0;
     let alreadyRtl = false;
+    let frameFixed = false;
     try {
       out = engine.applyRtl(String(html || ''), {
         mode: 'document',
@@ -11973,6 +12148,7 @@ module.exports = { isRtlLocale, applyRtl };
         onReport: (report) => {
           illustrations = Array.isArray(report?.illustrations) ? report.illustrations.length : 0;
           alreadyRtl = Boolean(report?.alreadyRtl);
+          frameFixed = Boolean(report?.frameFixed);
         },
       });
     } catch (error) {
@@ -11982,6 +12158,7 @@ module.exports = { isRtlLocale, applyRtl };
       return null;
     }
     if (out === html) return { mode: 'document', html: out, totalCount: 0, alreadyRtl };
+    if (frameFixed) return { mode: 'document', html: out, totalCount: 1, blockCount: 0, sideCount: 0, illustrations: 0, frameFixed: true };
     const count = (value, re) => (String(value).match(re) || []).length;
     const blockCount = count(out, /\sdir="rtl"/g) - count(html, /\sdir="rtl"/g);
     const sideCount = count(out, /(?:padding|margin|border)-(?:left|right)|float\s*:|text-align\s*:\s*right/gi);
@@ -12052,7 +12229,9 @@ module.exports = { isRtlLocale, applyRtl };
       beforeLength: currentHtml.length,
       afterLength: result.html.length,
     });
-    workspaceStatus(result.mode === 'document'
+    workspaceStatus(result.frameFixed
+      ? `RTL Fix · ${localeUiLabel(active) || 'locale'}: письмо уже арабское — снял dir="rtl" с html/body и внешнего каркаса (на Samsung письмо обрезалось). Сохраните кампанию. Ещё раз — вернуть как было`
+      : result.mode === 'document'
       ? `RTL Fix · ${localeUiLabel(active) || 'locale'}: письмо арабизировано — ${result.blockCount} блоков справа налево, ${result.sideCount} сторон отзеркалено${result.illustrations ? `, карточек с картинкой на фоне оставлено на месте: ${result.illustrations}` : ''}. Ещё раз — вернуть как было`
       : `RTL Fix applied${active ? ` · ${active}` : ''}: ${result.paragraphCount} p + ${result.cellCount} td + ${result.alignCount || 0} aligned containers`, 'ok');
     updateLocaleUi(false);
@@ -14439,7 +14618,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.12.2' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.12.3' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -14465,7 +14644,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.12.2 loaded');
+    console.log('[RetKit] MoEngage bridge v0.12.3 loaded');
   }
 
   bootBridge();

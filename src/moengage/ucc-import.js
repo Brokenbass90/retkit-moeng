@@ -64,12 +64,17 @@
     const want = localeKey(mo);
     const current = () => { try { return localeKey(a.getNativeTabLocale?.() || a.getActiveLocale?.() || ''); } catch { return ''; } };
     if (current() === want) return;
-    let ok = false;
-    try { ok = await a.switchLocale(mo); } catch {}
-    for (let i = 0; i < 10 && current() !== want; i += 1) await wait(200);
-    const now = current();
-    if (now === want || (!now && ok)) return;
-    throw new Error(`не открылась вкладка ${mo}${now ? ` (открыта ${now})` : ''} — не пишу`);
+    // MoEngage иногда не успевает перерисовать вкладку (длинный список локалей, тяжёлый HTML) —
+    // до 3 попыток с ожиданием подольше. В чужую вкладку всё равно не пишем.
+    let ok = false; let now = '';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try { ok = await a.switchLocale(mo, { timeoutMs: 6000 }); } catch { ok = false; }
+      for (let i = 0; i < 15 && current() !== want; i += 1) await wait(200);
+      now = current();
+      if (now === want || (!now && ok)) return;
+      await wait(600);
+    }
+    throw new Error(`MoEngage не открыл вкладку ${mo}${now ? ` (открыта ${now})` : ''} — не пишу. Откройте ${mo} руками и нажмите «Повторить неудавшиеся»`);
   }
 
   let running = false;
@@ -175,6 +180,10 @@
       #${POP_ID} .u-go{flex:1;background:#2563eb;border:0;color:#fff;border-radius:8px;padding:9px 12px;font:600 12px/1 inherit;cursor:pointer}
       #${POP_ID} .u-go:disabled{background:#334155;cursor:default}
       #${POP_ID} .u-spin{color:#8a98ad}
+      #${POP_ID} .u-in{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #2a3647;background:#0a111c;color:#e6edf7;font:12px/1.3 ui-monospace,Menlo,monospace;outline:none}
+      #${POP_ID} .u-in:focus{border-color:#3b82f6}
+      #${POP_ID} .u-mail.u-mini{width:auto;display:inline-flex;margin:0;padding:4px 8px}
+      #${POP_ID} .u-save{background:#3b2f12;border:1px solid #92400e;color:#fde68a;border-radius:8px;padding:7px 9px;margin-top:8px;font-weight:600}
       .rk-ucc-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}
     `;
     root.document.head.appendChild(s);
@@ -187,8 +196,24 @@
   }
   function closePop() { root.document.getElementById(POP_ID)?.remove(); }
 
-  let selected = null; // { id, host }
-  let cached = null;   // { key, transfer }
+  // Источник: ссылка на письмо/пресет UCC (вставили сами или выбрали открытую вкладку UCC).
+  // Запоминается на эту кампанию MoEngage — открыли снова, источник тот же, «Перенести» — и всё.
+  const campaignId = () => (String(root.location?.href || '').match(/[0-9a-f]{24}/i) || [''])[0];
+  const SRC_KEY = () => `retkit-mo-ucc-src:${campaignId() || 'none'}`;
+  const loadSrc = () => { try { return root.localStorage?.getItem(SRC_KEY()) || ''; } catch { return ''; } };
+  const saveSrc = (url) => { try { root.localStorage?.setItem(SRC_KEY(), url); } catch {} };
+  const tabUrl = (t) => t.url || `https://${t.host}/${t.kind === 'preset' ? 'presets' : 'email-templates'}/${t.id}/edit`;
+  let srcUrl = '';
+
+  /** Свежее письмо из UCC — всегда заново, без кеша (иначе перезаливается старое). */
+  async function pullFresh(url) {
+    const l = link();
+    if (!l) throw new Error('Нет моста UCC — установите RetKit UCC Export 0.17+');
+    if (l.pullUrl) return l.pullUrl(url);
+    const ref = l.parseUrl?.(url) || null;
+    if (!ref) throw new Error('Нужна ссылка на письмо UCC');
+    return l.pull({ id: ref.id, host: ref.host });
+  }
 
   async function open(pushed = null) {
     const existing = root.document.getElementById(POP_ID);
@@ -197,10 +222,6 @@
     injectStyle();
     const pop = h('div'); pop.id = POP_ID;
     root.document.body.appendChild(pop);
-    if (pushed?.transfer) {
-      selected = { id: pushed.transfer.id, host: pushed.transfer.host };
-      cached = { key: `${pushed.transfer.host}#${pushed.transfer.id}`, transfer: pushed.transfer };
-    }
     await render(pop, pushed);
   }
 
@@ -211,93 +232,129 @@
     pop.append(head);
     const s = status();
     const sec = h('div', 'u-sec'); pop.append(sec);
-    if (!pushed && (!s.linkInstalled || !s.tabs.length)) {
-      sec.append(h('div', 'u-err', s.linkInstalled ? 'В UCC не открыто ни одного письма. Откройте письмо в UCC — оно появится здесь.' : s.line));
-      return;
-    }
-    if (!pushed) {
-      if (!selected || !s.tabs.some((t) => String(t.id) === String(selected.id) && t.host === selected.host)) selected = { id: s.tabs[0].id, host: s.tabs[0].host };
-      sec.append(h('div', 'u-cap', s.tabs.length > 1 ? `Откуда (открыто в UCC: ${s.tabs.length})` : 'Откуда'));
-      for (const t of s.tabs) {
-        const b = h('button', `u-mail${String(t.id) === String(selected.id) && t.host === selected.host ? ' on' : ''}`);
-        b.append(h('b', null, t.name || `#${t.id}`), h('span', `u-tag${t.env === 'INT' ? ' int' : ''}`, t.env), h('span', 'u-tag', t.microservice || '—'), h('span', 'u-tag', `${t.locales || '?'} лок.`));
-        b.addEventListener('click', () => { if (running) return; selected = { id: t.id, host: t.host }; cached = null; render(pop); });
-        sec.append(b);
-      }
-    } else {
+    if (!s.linkInstalled) { sec.append(h('div', 'u-err', s.line)); return; }
+    const body = h('div', 'u-sec'); pop.append(body);
+    const foot = h('div', 'u-foot'); pop.append(foot);
+    const go = h('button', 'u-go', 'Вставьте ссылку UCC'); go.disabled = true; foot.append(go);
+
+    if (pushed?.transfer) {
       sec.append(h('div', 'u-cap', 'Откуда (выбрано в UCC)'));
       const b = h('div', 'u-mail on');
       b.append(h('b', null, pushed.transfer.name), h('span', `u-tag${envOf(pushed.transfer.host) === 'INT' ? ' int' : ''}`, envOf(pushed.transfer.host)), h('span', 'u-tag', pushed.transfer.microservice || '—'));
       sec.append(b);
+      await showPlan(pushed.transfer);
+      return;
     }
-    const body = h('div', 'u-sec'); pop.append(body);
-    const foot = h('div', 'u-foot'); pop.append(foot);
-    const go = h('button', 'u-go', 'Читаю письмо…'); go.disabled = true; foot.append(go);
-    let transfer; let pl;
-    try {
-      const key = `${selected.host}#${selected.id}`;
-      if (cached?.key !== key) {
-        body.append(h('div', 'u-spin', 'Забираю из UCC…'));
-        cached = { key, transfer: await link().pull({ id: selected.id, host: selected.host }) };
-        body.textContent = '';
+
+    sec.append(h('div', 'u-cap', 'Откуда: ссылка на письмо или пресет UCC'));
+    const input = h('input', 'u-in');
+    input.placeholder = 'https://ucc.int.iqoption.com/email-templates/4097/edit';
+    input.value = srcUrl || loadSrc() || (s.tabs.length === 1 ? tabUrl(s.tabs[0]) : '');
+    sec.append(input);
+    if (s.tabs.length) {
+      sec.append(h('div', 'u-note', 'Открыто в UCC:'));
+      const row = h('div', 'u-chips');
+      for (const t of s.tabs) {
+        const b = h('button', 'u-mail u-mini');
+        b.append(h('span', `u-tag${t.env === 'INT' ? ' int' : ''}`, t.env));
+        if (t.kind === 'preset') b.append(h('span', 'u-tag', 'пресет'));
+        b.append(h('b', null, t.name || `#${t.id}`), h('span', 'u-tag', `#${t.id}`));
+        b.addEventListener('click', () => { if (running) return; input.value = tabUrl(t); check(); });
+        row.append(b);
       }
-      transfer = cached.transfer;
-      pl = await plan(transfer);
-    } catch (error) {
+      sec.append(row);
+    }
+    let timer = 0;
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(check, 400); });
+    let token = 0;
+    async function check() {
+      const url = input.value.trim();
+      const my = ++token;
       body.textContent = '';
-      body.append(h('div', 'u-err', error?.message || String(error)));
-      go.disabled = false; go.textContent = 'Повторить';
-      go.onclick = () => { cached = null; render(pop, pushed); };
-      reportPush(pushed, { state: 'error', error: error?.message || String(error) });
-      return;
-    }
-    body.append(h('div', 'u-cap', 'Куда: локали этого письма MoEngage'));
-    const chips = h('div', 'u-chips'); body.append(chips);
-    const chipBy = new Map();
-    for (const l of transfer.locales) {
-      const miss = pl.missing.includes(l.mo);
-      const c = h('span', `u-chip${miss ? ' miss' : ''}`, l.mo);
-      c.title = miss ? 'Такой локали нет в этом письме MoEngage — не переносится' : 'HTML и Subject будут заменены';
-      chipBy.set(l.mo, c); chips.append(c);
-    }
-    const notes = [];
-    if (pl.missing.length) notes.push(`пунктир — нет в этом письме MoEngage`);
-    if (pl.skipped.length) notes.push(`ещё ${pl.skipped.length} лок. UCC нет в MoEngage (${pl.skipped.join(', ')})`);
-    if (notes.length) body.append(h('div', 'u-note', notes.join(' · ')));
-    if (pl.empty.length) body.append(h('div', 'u-warn', `Пустые в UCC: ${pl.empty.join(', ')}`));
-    if (pl.footerLeftovers.length) body.append(h('div', 'u-err', `Футер не заменён: ${pl.footerLeftovers.join(', ')}`));
-    const out = h('div'); body.append(out);
-    const run = async () => {
-      go.disabled = true; go.textContent = 'Переношу…';
-      out.textContent = '';
-      reportPush(pushed, { state: 'running', done: 0, total: pl.write.length });
-      let done = 0;
+      if (!url) { go.disabled = true; go.textContent = 'Вставьте ссылку UCC'; return; }
+      if (!link().parseUrl?.(url) && !/^\d+$/.test(url)) { body.append(h('div', 'u-warn', 'Нужна ссылка вида …/email-templates/4097/edit или …/presets/121/edit')); go.disabled = true; go.textContent = 'Вставьте ссылку UCC'; return; }
+      go.disabled = true; go.textContent = 'Читаю из UCC…';
       try {
-        const res = await apply(transfer, {
-          onLocale: (mo, st, title) => {
-            const c = chipBy.get(mo); if (c) { c.className = `u-chip ${st}`; if (title) c.title = title; }
-            if (st === 'ok' || st === 'fail') { done += 1; reportPush(pushed, { state: 'running', done, total: transfer.locales.length, last: `${mo}: ${st === 'ok' ? '✓' : `✕ ${title || ''}`}` }); }
-          },
-        });
-        out.append(h('div', res.failed ? 'u-warn' : 'u-ok', res.failed ? `Перенесено ${res.written} из ${res.results.length}. Наведите на красную локаль — там причина.` : `Готово: ${res.written} лок. Проверьте и сохраните кампанию.`));
-        reportPush(pushed, { state: 'done', ok: res.written, failed: res.failed, lines: res.lines });
-        go.textContent = 'Закрыть'; go.disabled = false; go.onclick = closePop;
+        const transfer = await pullFresh(url);
+        if (my !== token) return;
+        srcUrl = url; saveSrc(url);
+        await showPlan(transfer, url);
       } catch (error) {
-        out.append(h('div', 'u-err', error?.message || String(error)));
-        reportPush(pushed, { state: 'error', error: error?.message || String(error) });
-        go.textContent = 'Повторить'; go.disabled = false;
-        go.onclick = () => { cached = null; render(pop, pushed); };
+        if (my !== token) return;
+        body.append(h('div', 'u-err', error?.message || String(error)));
+        go.disabled = false; go.textContent = 'Повторить'; go.onclick = check;
       }
-    };
-    if (!pl.write.length) {
-      go.textContent = 'Нет подходящих локалей'; go.disabled = true;
-      reportPush(pushed, { state: 'error', error: 'В письме MoEngage нет нужных локалей' });
-      return;
     }
-    go.disabled = false;
-    go.textContent = `Перенести ${pl.write.length} лок.`;
-    go.onclick = run;
-    if (pushed?.auto) run(); // запуск выбран в UCC — человек уже нажал
+    if (input.value) check();
+
+    async function showPlan(transfer, url = '') {
+      body.textContent = '';
+      let pl;
+      try { pl = await plan(transfer); } catch (error) { body.append(h('div', 'u-err', error?.message || String(error))); go.disabled = false; go.textContent = 'Повторить'; go.onclick = () => (url ? check() : render(pop, pushed)); reportPush(pushed, { state: 'error', error: error?.message || String(error) }); return; }
+      const src = h('div', 'u-mail on');
+      src.append(h('b', null, transfer.name), h('span', `u-tag${envOf(transfer.host) === 'INT' ? ' int' : ''}`, envOf(transfer.host)), h('span', 'u-tag', transfer.microservice || '—'), h('span', 'u-tag', `${transfer.locales.length} лок.`));
+      if (url) body.append(src);
+      body.append(h('div', 'u-cap', 'Куда: локали этого письма MoEngage'));
+      const chips = h('div', 'u-chips'); body.append(chips);
+      const chipBy = new Map();
+      for (const l of transfer.locales) {
+        const miss = pl.missing.includes(l.mo);
+        const c = h('span', `u-chip${miss ? ' miss' : ''}`, l.mo);
+        c.title = miss ? 'Такой локали нет в этом письме MoEngage — не переносится' : 'HTML и Subject будут заменены';
+        chipBy.set(l.mo, c); chips.append(c);
+      }
+      const notes = [];
+      if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage («+ Locale»)');
+      if (pl.skipped.length) notes.push(`ещё ${pl.skipped.length} лок. UCC нет в MoEngage (${pl.skipped.join(', ')})`);
+      if (notes.length) body.append(h('div', 'u-note', notes.join(' · ')));
+      if (pl.empty.length) body.append(h('div', 'u-warn', `Пустые в UCC: ${pl.empty.join(', ')}`));
+      if (pl.footerLeftovers.length) body.append(h('div', 'u-err', `Футер не заменён: ${pl.footerLeftovers.join(', ')}`));
+      const out = h('div'); body.append(out);
+      const run = async (only = null) => {
+        go.disabled = true; go.textContent = 'Беру свежее из UCC…';
+        out.textContent = '';
+        let fresh = transfer;
+        // Прямо перед записью — ещё раз из UCC: поправили там, пока окно было открыто, — уйдёт новое.
+        if (url) { try { fresh = await pullFresh(url); } catch (error) { out.append(h('div', 'u-err', `Не прочитал UCC: ${error?.message || error}`)); go.disabled = false; go.textContent = 'Повторить'; go.onclick = () => run(only); return; } }
+        if (only) fresh = { ...fresh, locales: fresh.locales.filter((l) => only.includes(l.mo)) };
+        go.textContent = 'Переношу…';
+        reportPush(pushed, { state: 'running', done: 0, total: pl.write.length });
+        let done = 0;
+        try {
+          const res = await apply(fresh, {
+            onLocale: (mo, st, title) => {
+              const c = chipBy.get(mo); if (c) { c.className = `u-chip ${st}`; if (title) c.title = title; }
+              if (st === 'ok' || st === 'fail') { done += 1; reportPush(pushed, { state: 'running', done, total: fresh.locales.length, last: `${mo}: ${st === 'ok' ? '✓' : `✕ ${title || ''}`}` }); }
+            },
+          });
+          const failed = res.results.filter((r) => !r.ok && r.reason !== 'нет в письме');
+          if (failed.length) {
+            out.append(h('div', 'u-warn', `Перенесено ${res.written} из ${res.results.length}. Не вышло:`));
+            for (const f of failed) out.append(h('div', 'u-err', `${f.locale}: ${f.reason}`));
+          } else {
+            out.append(h('div', 'u-ok', `✓ Перенесено ${res.written} лок.`));
+          }
+          if (res.written) out.append(h('div', 'u-save', '⚠ Теперь сохраните кампанию в MoEngage (Save as draft / Next). Без сохранения MoEngage при следующем открытии покажет старое письмо.'));
+          reportPush(pushed, { state: 'done', ok: res.written, failed: res.failed, lines: res.lines });
+          go.disabled = false;
+          if (failed.length) { go.textContent = `↻ Повторить неудавшиеся (${failed.length})`; go.onclick = () => run(failed.map((f) => f.locale)); }
+          else { go.textContent = url ? '↻ Перелить ещё раз' : 'Закрыть'; go.onclick = url ? () => run() : closePop; }
+        } catch (error) {
+          out.append(h('div', 'u-err', error?.message || String(error)));
+          reportPush(pushed, { state: 'error', error: error?.message || String(error) });
+          go.textContent = 'Повторить'; go.disabled = false; go.onclick = () => run(only);
+        }
+      };
+      if (!pl.write.length) {
+        go.textContent = 'Нет подходящих локалей'; go.disabled = true;
+        reportPush(pushed, { state: 'error', error: 'В письме MoEngage нет нужных локалей' });
+        return;
+      }
+      go.disabled = false;
+      go.textContent = `Перенести ${pl.write.length} лок.`;
+      go.onclick = () => run();
+      if (pushed?.auto) run(); // запуск выбран в UCC — человек уже нажал
+    }
   }
 
   function reportPush(pushed, patch) {
@@ -310,8 +367,8 @@
   function paint() {
     const s = status();
     const ready = s.linkInstalled && s.tabs.length > 0;
-    const text = !s.linkInstalled ? 'UCC: нет моста' : (!ready ? 'UCC: нет письма' : (s.tabs.length > 1 ? `Из UCC · ${s.tabs.length} письма` : `Из UCC · ${s.tabs[0].name || s.tabs[0].id}`));
-    const title = ready ? `${s.tabs.map((t) => t.label).join('\n')}\nНажмите — меню переноса в это письмо MoEngage` : s.line;
+    const text = !s.linkInstalled ? 'UCC: нет моста' : (!ready ? 'Из UCC · по ссылке' : (s.tabs.length > 1 ? `Из UCC · ${s.tabs.length} письма` : `Из UCC · ${s.tabs[0].name || s.tabs[0].id}`));
+    const title = s.linkInstalled ? `${s.tabs.map((t) => t.label).join('\n')}${s.tabs.length ? '\n' : ''}Нажмите — вставьте ссылку на письмо/пресет UCC и перенесите в это письмо MoEngage` : s.line;
     const fill = (b) => {
       b.textContent = '';
       const dot = h('span', 'rk-ucc-dot'); dot.style.background = ready ? '#4ade80' : '#64748b';
