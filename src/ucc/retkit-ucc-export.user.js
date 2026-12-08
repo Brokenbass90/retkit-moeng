@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.20.0
+// @version      0.21.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -309,6 +309,7 @@
     };
   }
 
+  const VERSION = '0.21.0';
   const KEY = { pull: 'retkit.ucc.pull', reply: 'retkit.ucc.reply', push: 'retkit.ucc.push', status: 'retkit.ucc.status' };
   const gm = {
     get: (k, d) => { try { return GM_getValue(k, d); } catch { return d; } },
@@ -991,6 +992,7 @@
         catch (error) { out.textContent = `✕ ${error.message}`; out.style.color = '#fecaca'; }
       }));
       menu.append(itemButton('🧪 Проверить плейсхолдеры', 'все локали: ошибки красным, письмо с тестовыми данными', () => { menu.remove(); openQA(); }));
+      menu.append(itemButton(aiOnline() ? '🤖 AI на связи — окно связи' : '🤖 Подключить AI (Claude / Codex)', 'агент читает письма UCC и проверяет плейсхолдеры; ничего не меняет', () => { menu.remove(); if (aiOnline()) { try { AI.win.focus(); } catch {} } else openAiLink(); }));
       const to = envName(otherHost(location.host));
       menu.append(itemButton(`⇄ Перенести в UCC ${to}`, `в то же письмо в ${to}: код + Subject по локалям`, () => openTransfer()));
 
@@ -1007,24 +1009,34 @@
     // «аналог» письма с тестовыми значениями. Свой словарь — в хранилище Tampermonkey.
     const QA_REGISTRY = 'retkit.qa.registry';
     const QA_CONTRACTS = 'retkit.qa.contracts'; // свои контракты писем (вкладка «Контракт»)
+    const qaModule = () => (typeof RetKitPlaceholderQA !== 'undefined' && RetKitPlaceholderQA) || (typeof window !== 'undefined' && window.RetKitPlaceholderQA) || W.RetKitPlaceholderQA;
+    /**
+     * Письмо для проверки: все локали из API UCC; если это письмо открыто здесь —
+     * открытая локаль берётся прямо из редактора, с несохранёнными правками (●).
+     */
+    async function mailForCheck(id = templateId(), kind = pageKind()) {
+      const mail = await collect(id, kind);
+      const locales = mail.locales.map((l) => ({ code: String(l.code).toLowerCase(), status: l.status, subject: l.subject, html: l.html }));
+      if (String(id) === String(templateId()) && kind === pageKind()) {
+        try {
+          const code = activeLocale();
+          const live = locales.find((l) => l.code === code);
+          if (live) {
+            const html = aceEditor().getValue();
+            const subj = subjectInput();
+            const subject = subj ? String(subj.value ?? '') : live.subject;
+            if (html && (html !== live.html || subject !== live.subject)) Object.assign(live, { html, subject, unsaved: true });
+          }
+        } catch {}
+      }
+      return { mail, locales };
+    }
     async function openQA() {
-      const QA = (typeof RetKitPlaceholderQA !== 'undefined' && RetKitPlaceholderQA) || (typeof window !== 'undefined' && window.RetKitPlaceholderQA) || W.RetKitPlaceholderQA;
+      const QA = qaModule();
       if (!QA) { W.alert?.('RetKit: модуль проверки не загрузился — переустановите RetKit UCC Export'); return; }
       let mail;
-      try { mail = await collect(templateId(), pageKind()); } catch (error) { W.alert?.(`RetKit: не прочитал письмо — ${error.message}`); return; }
-      const locales = mail.locales.map((l) => ({ code: String(l.code).toLowerCase(), subject: l.subject, html: l.html }));
-      // API отдаёт сохранённую версию. Открытая локаль берётся прямо из редактора UCC —
-      // с несохранёнными правками (иначе проверяем не то, что человек сейчас видит).
-      try {
-        const code = activeLocale();
-        const live = locales.find((l) => l.code === code);
-        if (live) {
-          const html = aceEditor().getValue();
-          const subj = subjectInput();
-          const subject = subj ? String(subj.value ?? '') : live.subject;
-          if (html && (html !== live.html || subject !== live.subject)) Object.assign(live, { html, subject, unsaved: true });
-        }
-      } catch {}
+      let locales;
+      try { ({ mail, locales } = await mailForCheck()); } catch (error) { W.alert?.(`RetKit: не прочитал письмо — ${error.message}`); return; }
       QA.openInspector({
         title: `${mail.name}${pageKind() === 'preset' ? ' (пресет)' : ''}`,
         template: mail.name, // по имени шаблона берётся контракт письма (какие переменные передаёт сервис)
@@ -1041,6 +1053,100 @@
         },
       });
     }
+
+    // ─── Связь с агентом (Claude / Codex) через студию ───────────────────────
+    // Как в MoEngage: окно связи — страница студии (relay.html) с той же меткой
+    // браузера, что и ссылка агента (MCP). Агент шлёт команды студии, окно связи
+    // передаёт их сюда postMessage. Здесь только чтение: письма UCC агент читает
+    // и проверяет, но ничего не меняет и не сохраняет.
+    const STUDIO_DEFAULT = 'https://retention-tool-kit-127e48dd48c6.herokuapp.com';
+    const AI = { win: null, origin: '', timer: null, last: 0 };
+    const studioBase = () => String(gm.get('retkit.studio.url', '') || STUDIO_DEFAULT).replace(/\/+$/, '');
+    const aiOnline = () => Boolean(AI.win && !AI.win.closed && Date.now() - AI.last < 20000);
+    function aiStatus() {
+      return { page: 'ucc', env: envName(location.host), host: location.host, url: location.href, templateId: templateId(), kind: pageKind(), locale: activeLocale() || '', version: VERSION };
+    }
+    function aiPost(msg) { try { AI.win?.postMessage({ source: 'retkit', from: 'ucc', ...msg }, AI.origin); } catch {} }
+    function openAiLink() {
+      const url = `${studioBase()}/relay.html?from=ucc`;
+      AI.origin = new URL(url).origin;
+      AI.win = W.open(url, 'retkit-agent-relay-ucc', 'width=440,height=520');
+      if (!AI.win) { W.alert?.('Браузер не дал открыть окно связи — разрешите всплывающие окна для UCC'); return; }
+      clearInterval(AI.timer);
+      const beat = () => { if (AI.win?.closed) { clearInterval(AI.timer); return; } aiPost({ type: 'hello' }); aiPost({ type: 'status', status: aiStatus() }); };
+      beat();
+      AI.timer = setInterval(beat, 3000);
+    }
+    const textCap = (html, max) => (html.length > max ? { html: html.slice(0, max), truncated: html.length } : { html });
+    const AI_TOOLS = {
+      async status() { return aiStatus(); },
+      async read_email({ id, kind, locale, html = true, maxChars = 120000 } = {}) {
+        const { mail, locales } = await mailForCheck(id || templateId(), kind || pageKind());
+        const want = locale ? String(locale).toLowerCase() : '';
+        return {
+          id: mail.id, kind: mail.kind, name: mail.name, env: envName(mail.host), url: uccUrl(mail.host, mail.kind, mail.id),
+          status: mail.status, updatedAt: mail.updatedAt, microservice: mail.microservice, sender: mail.sender,
+          locales: locales.filter((l) => !want || l.code === want).map((l) => ({
+            code: l.code, status: l.status, subject: l.subject, unsaved: Boolean(l.unsaved), bytes: l.html.length,
+            ...(html ? textCap(l.html, Math.max(1000, Number(maxChars) || 120000)) : {}),
+          })),
+        };
+      },
+      async check_placeholders({ id, kind } = {}) {
+        const QA = qaModule();
+        if (!QA) throw new Error('модуль проверки не загрузился — переустановите RetKit UCC Export');
+        const { mail, locales } = await mailForCheck(id || templateId(), kind || pageKind());
+        const report = QA.check({ title: mail.name, template: mail.name, env: `UCC ${envName(mail.host)}`, locales, registry: gm.get(QA_REGISTRY, {}) || {}, contracts: gm.get(QA_CONTRACTS, {}) || {} });
+        return { id: mail.id, url: uccUrl(mail.host, mail.kind, mail.id), ...report };
+      },
+      async preview_text({ id, kind, locale, values, mode, sections } = {}) {
+        const QA = qaModule();
+        if (!QA) throw new Error('модуль проверки не загрузился');
+        const { mail, locales } = await mailForCheck(id || templateId(), kind || pageKind());
+        const l = locales.find((x) => x.code === String(locale || 'en').toLowerCase());
+        if (!l) throw new Error(`нет локали ${locale}; есть: ${locales.map((x) => x.code).join(', ')}`);
+        const registry = { ...QA.DEFAULT_REGISTRY, ...(gm.get(QA_REGISTRY, {}) || {}) };
+        const contract = QA.contractFor(mail.name, { ...QA.CONTRACTS, ...(gm.get(QA_CONTRACTS, {}) || {}) });
+        const opts = { registry, contract, values: values || {}, mode: mode === 'empty' ? 'empty' : 'filled', sections: sections || {} };
+        return {
+          id: mail.id, locale: l.code, mode: opts.mode, unsaved: Boolean(l.unsaved),
+          subject: QA.previewText(l.subject, opts), text: QA.previewText(l.html, opts),
+          note: '⟦…⟧ — ошибка плейсхолдера или значение, которого у пользователя не будет',
+        };
+      },
+      async open_check({ id } = {}) {
+        if (id && String(id) !== String(templateId())) throw new Error(`Окно проверки открывается на открытом письме. Сейчас открыто ${templateId() || 'не письмо'}; попросите человека открыть ${uccUrl(location.host, pageKind(), id)}`);
+        await openQA();
+        return { opened: true, id: templateId() };
+      },
+      async list_templates({ query = '', kind = 'email', pages = 5 } = {}) {
+        const q = String(query).toLowerCase();
+        const found = [];
+        for (let p = 1; p <= Math.min(10, Number(pages) || 5); p += 1) {
+          const list = asList(await getJsonAt(location.host, `${apiOf(kind)}?page=${p}&perpage=100&sort_order=descend&sort_by=updated_at`));
+          for (const t of list) if (!q || String(t.name || '').toLowerCase().includes(q) || String(t.id) === q) found.push({ id: t.id, name: t.name, status: t.status_id, updatedAt: t.updated_at, url: uccUrl(location.host, kind, t.id) });
+          if (list.length < 100) break;
+        }
+        return { env: envName(location.host), kind, query, items: found.slice(0, 100), total: found.length };
+      },
+    };
+    try {
+      W.addEventListener('message', async (event) => {
+        if (!AI.origin || event.origin !== AI.origin || event.source !== AI.win) return;
+        const msg = event.data;
+        if (!msg || msg.source !== 'retkit-relay') return;
+        AI.last = Date.now();
+        if (msg.type !== 'command') return;
+        const tool = String(msg.tool || '').replace(/^ucc_/, '');
+        try {
+          if (!Object.prototype.hasOwnProperty.call(AI_TOOLS, tool)) throw new Error(`неизвестная команда ${msg.tool}`);
+          const result = await AI_TOOLS[tool](msg.args || {});
+          aiPost({ type: 'result', id: msg.id, ok: true, result });
+        } catch (error) {
+          aiPost({ type: 'result', id: msg.id, ok: false, error: error?.message || String(error) });
+        }
+      });
+    } catch {}
 
     function syncPill() {
       const id = templateId();
@@ -1094,7 +1200,7 @@
       // Студия сама рисует кнопку «Перенести в UCC» (нижняя панель «Кода») и зовёт этот мост.
       try {
         W.__retkitUccBridge = {
-          version: '0.19.1',
+          version: VERSION,
           openFromStudio: () => openTransfer(studioSource()),
           openMoFromStudio: () => {
             const src = studioSource();
@@ -1188,7 +1294,7 @@
     try { document.addEventListener('visibilitychange', moBeat); } catch {}
     try { W.addEventListener('pagehide', () => gm.del(MO_PREFIX + TAB)); } catch {}
     W.__RetKitUccLink = {
-      version: '0.19.1',
+      version: VERSION,
       /** Письма, открытые сейчас во вкладках UCC: [{ id, name, microservice, locales, host }]. */
       tabs,
       /** Совместимость: первое открытое письмо. */
@@ -1285,7 +1391,7 @@
           for (const m of data.messages || []) {
             after = Math.max(after, m.id); saveAfter(after);
             if (m.from !== 'claude') continue;
-            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.19.1' }).catch(() => {}); continue; }
+            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: VERSION }).catch(() => {}); continue; }
             await handle(m);
           }
         } catch {
@@ -1307,7 +1413,7 @@
         setTimeout(wait, 1000);
       }
     } catch {}
-    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.19.1' }).catch(() => {});
+    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: VERSION }).catch(() => {});
     loop();
   }
 

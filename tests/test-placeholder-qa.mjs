@@ -150,4 +150,46 @@ assert.ok(live.includes('braces') && live.includes('section'), live.join(','));
 }
 const ucc = fs.readFileSync(new URL('../src/ucc/retkit-ucc-export.user.js', import.meta.url), 'utf8');
 assert.match(ucc, /onSaveContracts: \(changed\) => gm\.set\(QA_CONTRACTS/, 'свои контракты хранятся в Tampermonkey');
+// ─── 08.12, 2-й заход: неизвестные, не верифицированные, пробелы — явно; отчёт для агента ──
+{
+  // Неизвестный без значения — красный токен; с вписанным значением — значение в красной рамке.
+  assert.match(Q.render('<p>{{promo_code}}</p>'), /#fee2e2[^>]*>\{\{promo_code\}\}<\/span>/);
+  const withVal = Q.render('<p>Code: {{promo_code}}</p>', { values: { promo_code: 'SALE10' } });
+  assert.match(withVal, /outline:2px solid #dc2626[^>]*title="\{\{promo_code\}\} — неизвестный[^>]*>SALE10<\/span>/);
+  assert.match(Q.render('<a href="x?c={{promo_code}}">a</a>', { values: { promo_code: 'SALE10' } }), /href="x\?c=SALE10"/);
+  // Пробел в скобках — ошибка и красный токен, значение не подставляется.
+  const sp = Q.analyze('<p>{{ level_name }}</p>').issues;
+  assert.equal(sp[0].type, 'spaces'); assert.equal(sp[0].level, 'error');
+  assert.match(Q.render('<p>{{ level_name }}</p>'), /#fee2e2[^>]*>\{\{ level_name \}\}<\/span>/);
+  // Не верифицирован: добавлен вручную → жёлтое предупреждение, в превью жёлтая пунктирная рамка.
+  const reg = { ...Q.DEFAULT_REGISTRY, promo_code: { mock: 'SALE10', verified: false } };
+  const un = Q.analyze('<p>{{promo_code}}</p>', reg).issues;
+  assert.equal(un.length, 1); assert.equal(un[0].type, 'unverified'); assert.equal(un[0].level, 'warn');
+  assert.match(Q.render('<p>{{promo_code}}</p>', { registry: reg, highlight: true }), /dashed #d97706[^>]*>SALE10</);
+  assert.equal(Q.isVerified('level_name'), true);
+  assert.equal(Q.isVerified('promo_code', { ...reg, promo_code: { mock: 'x', verified: true } }), true);
+  assert.equal(Q.analyze('<p>{{promo_code}}</p>', { ...reg, promo_code: { mock: 'x', verified: true } }).issues.length, 0);
+  // Без окна (для агента): отчёт и «как прочитается».
+  const rep = Q.check({ template: 'cashback.cashback-credited.email', locales: [
+    { code: 'en', html: '<p>{{cashback_amount}} {{period_end}}</p>', subject: 'Hi' },
+    { code: 'es', html: '<p>{{cashback_amount}} {{period_end}}</p>', subject: ' Hola' },
+    { code: 'pt', html: '<p>{{cashback_amount}} {{ period_end }}</p>', subject: 'Oi' },
+  ] });
+  assert.equal(rep.checked.contract, 'cashback.cashback-credited');
+  assert.equal(rep.summary.syntaxErrors, 1);
+  assert.equal(rep.locales[1].issues.content[0].type, 'subject');
+  const txt = Q.previewText('<html><head><style>p{}</style></head><body><p>Hi {{levl_name}}, {{level_name}} got {{cashback_amount}}!</p><a href="{{embedded.unsubscribe_link}}">Unsub</a></body></html>', { contract: Q.contractFor('cashback.cashback-credited') });
+  assert.equal(txt, 'Hi ⟦{{levl_name}}⟧, ⟦∅⟧ got $25.00!\n[https://iqoption.com/unsubscribe] Unsub');
+  assert.match(Q.previewText('<p>Welcome{{#level_name}} to {{level_name}}{{/level_name}}!</p>', { mode: 'empty' }), /^Welcome!$/);
+}
+// Userscript: связь с агентом — только чтение.
+{
+  const us = fs.readFileSync(new URL('../src/ucc/retkit-ucc-export.user.js', import.meta.url), 'utf8');
+  const tools = us.match(/const AI_TOOLS = \{([\s\S]*?)\n    \};/)[1];
+  const names = [...tools.matchAll(/\n      async (\w+)\(/g)].map((m) => m[1]);
+  assert.deepEqual(names, ['status', 'read_email', 'check_placeholders', 'preview_text', 'open_check', 'list_templates']);
+  assert.doesNotMatch(tools, /pushToUcc|putJson|method: 'PUT'|method: 'POST'|\/status\/3|setSubject|setValue/, 'агент в UCC ничего не пишет');
+  assert.match(us, /event\.origin !== AI\.origin \|\| event\.source !== AI\.win/, 'команды принимаются только от своего окна связи');
+  assert.match(us, /🤖 Подключить AI/);
+}
 console.log('✓ placeholder QA: поломки, регистр, опечатки, секции, подстановка, пустые значения, сравнение локалей');

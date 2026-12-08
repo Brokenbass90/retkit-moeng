@@ -73,12 +73,22 @@
 
   // Группы в отчёте: синтаксис / контракт письма / содержимое локали / симуляция (не ошибка).
   const CAT = {
-    braces: 'syntax', case: 'syntax', typo: 'syntax', unknown: 'syntax', section: 'syntax', spaces: 'syntax',
+    braces: 'syntax', case: 'syntax', typo: 'syntax', unknown: 'syntax', section: 'syntax', spaces: 'syntax', unverified: 'syntax',
     deprecated: 'contract', contract: 'contract', missing: 'contract',
     empty: 'content', subject: 'content',
     optional: 'sim',
   };
   const CAT_TITLE = { syntax: 'Синтаксис', contract: 'Контракт письма', content: 'Содержимое локали', sim: 'Симуляция: если значение пустое (не ошибка)' };
+
+  // Верифицирован: встроенный ключ (сверен с разработкой) или отмечен «✓ сверено» в окне.
+  // Добавленный вручную или импортом без отметки — не верифицирован: жёлтым.
+  function isVerified(key, registry = DEFAULT_REGISTRY) {
+    const r = registry[key];
+    if (!r) return false;
+    if (r.verified === true) return true;
+    if (r.verified === false) return false;
+    return Boolean(DEFAULT_REGISTRY[key]) && r === DEFAULT_REGISTRY[key];
+  }
 
   // Правильный токен: {{key}}, {{#key}}, {{^key}}, {{/key}}, {{{key}}}. Пробелы внутри допускаем, но предупреждаем.
   const TOKEN_RE = /\{\{(\{?)[ \t]*([#^\/!&]?)[ \t]*([A-Za-z_][\w.\-]*)[ \t]*(\}?)\}\}/g;
@@ -156,11 +166,13 @@
       if (sigil === '!') continue;
       const kind = sigil === '#' ? 'open' : sigil === '^' ? 'inv' : sigil === '/' ? 'close' : 'var';
       // {{{x}}} и {{&x}} — без экранирования HTML (как в Mustache)
-      tokens.push({ index: m.index, length: m[0].length, raw, kind, key, unescaped: m[1] === '{' || sigil === '&' });
+      const spaced = /^\{\{\{?[ \t]|[ \t]\}?\}\}$|[#^\/&][ \t]/.test(raw);
+      tokens.push({ index: m.index, length: m[0].length, raw, kind, key, unescaped: m[1] === '{' || sigil === '&', spaced });
       const k = (kind === 'var' ? '' : sigil) + key;
       keys[k] = (keys[k] || 0) + 1;
-      if (/^\{\{\{?[ \t]|[ \t]\}?\}\}$|[#^\/][ \t]/.test(raw)) {
-        issue('warn', 'spaces', m.index, raw, `Пробелы внутри скобок: ${raw} — бэкенд может не узнать`, `{{${sigil}${key}}}`);
+      if (spaced) {
+        // В наших письмах плейсхолдеры пишутся без пробелов; пробел — почти всегда опечатка при правке.
+        issue('error', 'spaces', m.index, raw, `Пробел внутри скобок: «${raw}» — так не пишем, исправьте`, `{{${sigil}${key}}}`);
       }
       if (DEPRECATED[key]) {
         issue('error', 'deprecated', m.index, raw, `Устаревший ключ ${raw} — сервис его не передаёт, будет пусто. Нужен {{${DEPRECATED[key]}}}`, raw.replace(key, DEPRECATED[key]));
@@ -168,7 +180,10 @@
         const s = suggest(key, registry);
         if (s && s.kind === 'case') issue('error', 'case', m.index, raw, `Неправильный регистр: ${raw}`, raw.replace(key, s.to));
         else if (s && s.kind === 'typo') issue('error', 'typo', m.index, raw, `Неизвестный плейсхолдер ${raw} — опечатка? Похоже на {{${s.to}}}`, raw.replace(key, s.to));
-        else issue('error', 'unknown', m.index, raw, `Неизвестный плейсхолдер ${raw} — его нет в словаре`, null);
+        else issue('error', 'unknown', m.index, raw, `Неизвестный плейсхолдер ${raw} — его нет в словаре. Значение для проверки можно вписать во вкладке «Значения»`, null);
+      } else if (!isVerified(key, registry)) {
+        issue('warn', 'unverified', m.index, raw, `${raw} — добавлен вручную и не сверен с разработкой (не верифицирован)`, null);
+        if (contract && !/^embedded\./.test(key) && !contract.keys.includes(key)) issue('error', 'contract', m.index, raw, `${raw} не передаётся в письмо ${contract.name} — будет пусто. Ключи этого письма: ${contract.keys.join(', ')}`, null);
       } else if (contract && !/^embedded\./.test(key) && !contract.keys.includes(key)) {
         issue('error', 'contract', m.index, raw, `${raw} не передаётся в письмо ${contract.name} — будет пусто. Ключи этого письма: ${contract.keys.join(', ')}`, null);
       }
@@ -287,7 +302,12 @@
       if (t.kind === 'comment') continue;
       if (t.kind === 'broken') { if (visible()) out += S({ kind: 'broken', raw: t.raw }); continue; }
       if (t.kind === 'var') {
-        const kind = !registry[t.key] ? 'unknown' : offContract(t.key) && !own(t.key) ? 'off' : 'var';
+        // Неизвестный: без значения — красный токен; с вписанным значением — значение в красной рамке
+        // (видно, как ляжет, и видно, что ключ не наш). Пробел в скобках — красный токен.
+        const kind = t.spaced ? 'broken'
+          : !registry[t.key] ? (own(t.key) && opts.values[t.key] !== '' ? 'unknownVal' : 'unknown')
+          : offContract(t.key) && !own(t.key) ? 'off'
+          : isVerified(t.key, registry) ? 'var' : 'unverified';
         if (visible()) out += S({ kind, raw: t.raw, key: t.key, value: valueOf(t.key), unescaped: t.unescaped });
         continue;
       }
@@ -300,8 +320,15 @@
     if (visible()) out += src.slice(pos);
     // Внутри тегов (атрибуты, href) — просто значение; в тексте — с подсветкой.
     const val = (e) => (e.unescaped ? String(e.value == null ? '' : e.value) : esc(e.value));
-    const plain = (e) => (e.kind === 'var' ? val(e) : e.kind === 'off' ? '' : e.raw);
+    const plain = (e) => (e.kind === 'var' || e.kind === 'unverified' || e.kind === 'unknownVal' ? val(e) : e.kind === 'off' ? '' : e.raw);
     const mark = (e) => {
+      if (e.kind === 'unknownVal') {
+        return `<span style="background:#fee2e2 !important;color:#b91c1c !important;outline:2px solid #dc2626;border-radius:3px" title="${esc(e.raw)} — неизвестный плейсхолдер, значение вписано для проверки">${val(e)}</span>`;
+      }
+      if (e.kind === 'unverified') {
+        const v = val(e);
+        return `<span style="background:#fef3c7 !important;outline:2px dashed #d97706;border-radius:3px" title="${esc(e.raw)} — не верифицирован (добавлен вручную)">${v || (opts.highlight ? '∅' : '')}</span>`;
+      }
       if (e.kind === 'off') {
         return `<span style="outline:2px dashed #dc2626;color:#b91c1c !important;font:700 11px monospace !important;border-radius:3px" title="${esc(e.raw)} не передаётся в это письмо — у пользователя здесь будет пусто">∅${opts.highlight ? esc(e.raw) : ''}</span>`;
       }
@@ -417,6 +444,80 @@
     return head + h;
   }
 
+  /** Все проверки по всем локалям — общий код окна и агента (MCP). */
+  function checkLocales(locales, registry, contract) {
+    const results = new Map();
+    const extra = localeChecks(locales, registry);
+    for (const l of locales) {
+      const r = analyze(l.html, registry, { contract });
+      // Subject проверяется теми же правилами; его ошибки — в общем списке локали.
+      const s = analyze(l.subject, registry, { contract });
+      for (const i of s.issues) { i.line = 'Subject'; i.index = -1; }
+      r.issues = [...extra[l.code], ...s.issues, ...r.issues];
+      r.subjectKeys = s.keys;
+      results.set(l.code, r);
+    }
+    const cmp = compareLocales(locales.filter((l) => String(l.html || '').trim()), registry);
+    // «Пропал совсем» уже ошибка missing — в предупреждениях о числе не дублируем.
+    for (const c of Object.keys(cmp.diffs)) {
+      cmp.diffs[c] = cmp.diffs[c].filter((d) => d.have !== 0);
+      if (!cmp.diffs[c].length) delete cmp.diffs[c];
+    }
+    return { results, cmp };
+  }
+
+  /**
+   * Отчёт без окна — для агента (Claude через MCP) и тестов.
+   * o: { title, template, env, locales:[{code, html, subject, unsaved}], registry, contracts }
+   */
+  function check(o = {}) {
+    const registry = { ...DEFAULT_REGISTRY, ...(o.registry || {}) };
+    const contract = o.contract === null ? null : (o.contract || contractFor(o.template || o.title, { ...CONTRACTS, ...(o.contracts || {}) }));
+    const locales = (o.locales || []).map((l) => ({ ...l, html: String(l.html || ''), subject: l.subject == null ? '' : String(l.subject) }));
+    const { results, cmp } = checkLocales(locales, registry, contract);
+    const all = [...results.values()].flatMap((r) => r.issues);
+    const count = (cat, level) => all.filter((i) => i.cat === cat && (!level || i.level === level)).length;
+    const strip = ({ index, ...x }) => x;
+    const byCat = (list) => Object.fromEntries(['syntax', 'contract', 'content', 'sim'].map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
+    const warnings = all.filter((i) => i.level === 'warn').length + Object.keys(cmp.diffs).length;
+    return {
+      title: o.title || o.template || null, template: o.template || null, env: o.env || null, at: new Date().toISOString(),
+      // Что реально проверялось: без контракта «контракт» не проверен, а не «ок».
+      checked: { syntax: true, contract: contract ? contract.name : false, content: true, simulation: true },
+      contractKeys: contract ? contract.keys : null,
+      summary: {
+        syntaxErrors: count('syntax', 'error'),
+        contractErrors: contract ? count('contract', 'error') : null,
+        contentErrors: count('content', 'error'),
+        warnings,
+        simulation: count('sim'),
+      },
+      locales: locales.map((l) => {
+        const r = results.get(l.code);
+        return {
+          code: l.code, unsaved: Boolean(l.unsaved), empty: !l.html.trim(), subject: l.subject,
+          placeholders: Object.keys(r.keys).sort(), issues: byCat(r.issues), diffs: cmp.diffs[l.code] || [],
+        };
+      }),
+    };
+  }
+
+  /** Как письмо прочитается: видимый текст после подстановки (для агента). */
+  function previewText(html, opts = {}) {
+    const out = render(html, { ...opts, highlight: false });
+    return out
+      .replace(/<(style|script|head|title)\b[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      // Ошибочные места — в ⟦…⟧, чтобы агент их видел в тексте.
+      .replace(/<span[^>]*title="([^"]*)"[^>]*>([\s\S]*?)<\/span>/gi, (m, t, inner) => (/неизвестный|не передаётся|Ошибка/.test(t) ? `⟦${inner || '∅'}⟧` : inner))
+      .replace(/<br\s*\/?>|<\/(p|div|td|tr|h\d|li|table)>/gi, '\n')
+      .replace(/<a\b[^>]*href="([^"]*)"[^>]*>/gi, ' [$1] ')
+      .replace(/<img\b[^>]*alt="([^"]*)"[^>]*>/gi, ' [img: $1] ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;|&#160;|&zwnj;|&#8203;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+      .replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').replace(/\n{2,}/g, '\n').trim();
+  }
+
   // ─── Окно ────────────────────────────────────────────────────────────────
   /**
    * opts: { title, template, env, locales: [{ code, html, subject, unsaved }],
@@ -445,22 +546,9 @@
     let cmp = null;
     const runAll = () => {
       results.clear();
-      const extra = localeChecks(locales, registry);
-      for (const l of locales) {
-        const r = analyze(l.html, registry, { contract });
-        // Subject проверяется теми же правилами; его ошибки — в общем списке локали.
-        const s = analyze(l.subject, registry, { contract });
-        for (const i of s.issues) { i.line = 'Subject'; i.index = -1; }
-        r.issues = [...extra[l.code], ...s.issues, ...r.issues];
-        r.subjectKeys = s.keys;
-        results.set(l.code, r);
-      }
-      cmp = compareLocales(filled(), registry);
-      // «Пропал совсем» уже ошибка missing — в предупреждениях о числе не дублируем.
-      for (const c of Object.keys(cmp.diffs)) {
-        cmp.diffs[c] = cmp.diffs[c].filter((d) => d.have !== 0);
-        if (!cmp.diffs[c].length) delete cmp.diffs[c];
-      }
+      const x = checkLocales(locales, registry, contract);
+      for (const [c, r] of x.results) results.set(c, r);
+      cmp = x.cmp;
     };
     runAll();
 
@@ -594,7 +682,7 @@
           const key = (i.raw.match(/[A-Za-z_][\w.]*/) || [''])[0];
           const v = root.prompt ? root.prompt(`Тестовое значение для {{${key}}}`, 'test') : 'test';
           if (v == null) return;
-          registry[key] = { mock: v, note: 'добавлено вручную' };
+          registry[key] = { mock: v, note: 'добавлено вручную', verified: false };
           if (o.onSaveRegistry) o.onSaveRegistry({ [key]: registry[key] });
           runAll();
           paint();
@@ -625,7 +713,9 @@
       }
     }
     function paintValues(r) {
-      const keys = [...new Set(r.tokens.filter((t) => t.kind !== 'broken' && t.kind !== 'comment').map((t) => t.key))];
+      // Неизвестные — первыми: под ними пустое поле, впишите значение и посмотрите, как ляжет.
+      const rank = (k) => (!registry[k] ? 0 : isVerified(k, registry) ? 2 : 1);
+      const keys = [...new Set(r.tokens.filter((t) => t.kind !== 'broken' && t.kind !== 'comment').map((t) => t.key))].sort((a, b) => rank(a) - rank(b));
       const secs = [...new Set(r.tokens.filter((t) => t.kind === 'open' || t.kind === 'inv').map((t) => t.key))];
       if (secs.length) {
         panel.append(h('div', 'color:#8b97ab;font-size:11px;text-transform:uppercase;margin:4px 0', 'Секции {{#…}} — показать / спрятать'));
@@ -642,10 +732,14 @@
       for (const k of keys) {
         const reg = registry[k];
         const off = reg && contract && !/^embedded\./.test(k) && !contract.keys.includes(k);
-        const row = h('label', 'display:block;margin-bottom:6px');
-        row.append(h('div', `font:11px ui-monospace,Menlo,monospace;color:${!reg || off ? '#fca5a5' : '#93c5fd'}`, `{{${k}}}${!reg ? ' — неизвестный' : off ? ' — не передаётся в это письмо, у пользователя пусто' : ''}`));
+        const verified = isVerified(k, registry);
+        const row = h('label', `display:block;margin-bottom:6px;${!reg ? 'padding:6px;border-radius:8px;border:1px solid #7f1d1d;background:#2a1215' : !verified ? 'padding:6px;border-radius:8px;border:1px dashed #b45309' : ''}`);
+        const tag = !reg ? ' ✕ неизвестный — не из словаря, впишите значение для проверки'
+          : off ? ' — не передаётся в это письмо, у пользователя пусто'
+          : !verified ? ' ⚠ не верифицирован' : ' ✓';
+        row.append(h('div', `font:11px ui-monospace,Menlo,monospace;color:${!reg || off ? '#fca5a5' : !verified ? '#fcd34d' : '#93c5fd'}`, `{{${k}}}${tag}`));
         const has = Object.prototype.hasOwnProperty.call(state.values, k);
-        const cur = has ? state.values[k] : (off ? '' : (reg || {}).mock);
+        const cur = has ? state.values[k] : (off || !reg ? '' : reg.mock);
         let inp;
         if (reg && reg.type === 'bool') {
           // Логические — выбором: строка "false" в Mustache — это истина.
@@ -656,9 +750,20 @@
         } else {
           inp = h('input', 'width:100%;box-sizing:border-box;padding:6px 8px;border-radius:7px;border:1px solid #2a3647;background:#0a0f18;color:#e8eef8;font:12px system-ui,sans-serif');
           inp.value = String(cur == null ? '' : cur);
+          if (!reg) inp.placeholder = 'пусто — впишите тестовое значение';
           inp.oninput = () => { state.values[k] = inp.value; paintPreview(); };
         }
         row.append(inp);
+        if (reg && !verified) {
+          const ok = btn('✓ Сверено с разработкой', () => {
+            registry[k] = { ...reg, verified: true };
+            if (o.onSaveRegistry) o.onSaveRegistry({ [k]: registry[k] });
+            runAll();
+            paint();
+          });
+          ok.style.marginTop = '4px';
+          row.append(ok);
+        }
         panel.append(row);
       }
       panel.append(h('div', 'color:#8b97ab;font-size:11px;margin-top:6px', 'Значения — только для этой проверки. Попробуйте длинное имя, ноль, пусто — как ляжет вёрстка. Секции считаются по правилам Mustache: пусто, false и 0 — ложь; строки "0" и "false" — истина.'));
@@ -734,7 +839,7 @@
         const badC = Object.entries(con).filter(([, v]) => !Array.isArray(v) || v.some((x) => typeof x !== 'string'));
         if (badC.length) { if (root.alert) root.alert(`Контракт должен быть списком строк: ${badC.map(([k]) => k).join(', ')}`); return; }
         const cleanReg = {};
-        for (const [k, v] of Object.entries(reg)) if (/^[A-Za-z_][\w.\-]*$/.test(k) && v && typeof v === 'object') cleanReg[k] = { mock: v.mock == null ? '' : v.mock, ...(v.type ? { type: String(v.type) } : {}), ...(v.optional ? { optional: true } : {}), note: v.note ? String(v.note) : 'импорт' };
+        for (const [k, v] of Object.entries(reg)) if (/^[A-Za-z_][\w.\-]*$/.test(k) && v && typeof v === 'object') cleanReg[k] = { mock: v.mock == null ? '' : v.mock, ...(v.type ? { type: String(v.type) } : {}), ...(v.optional ? { optional: true } : {}), verified: v.verified === true, note: v.note ? String(v.note) : 'импорт' };
         Object.assign(registry, cleanReg);
         Object.assign(contracts, con);
         if (o.onSaveRegistry && Object.keys(cleanReg).length) o.onSaveRegistry(cleanReg);
@@ -784,5 +889,5 @@
     return { close, report, results };
   }
 
-  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, contractFor, analyze, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
+  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, isVerified, contractFor, analyze, check, previewText, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
 })(typeof window !== 'undefined' ? window : globalThis);
