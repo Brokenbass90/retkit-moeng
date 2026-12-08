@@ -425,7 +425,9 @@
         const on = l.code === state.code;
         const b = h('button', `display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:3px;padding:6px 8px;border-radius:7px;border:1px solid ${on ? '#3b82f6' : 'transparent'};background:${on ? '#172a45' : 'transparent'};color:#e8eef8;cursor:pointer;font:600 12px system-ui,sans-serif`);
         b.type = 'button';
-        b.append(h('span', '', l.code.toUpperCase()));
+        const lab = h('span', '', l.code.toUpperCase());
+        if (l.unsaved) { lab.append(h('span', 'color:#f87171;margin-left:4px', '●')); lab.title = 'Не сохранено в UCC — проверяется то, что сейчас в редакторе'; }
+        b.append(lab);
         b.append(h('span', `font-size:11px;padding:1px 6px;border-radius:9px;background:${err ? '#b91c1c' : warn ? '#b45309' : '#15803d'};color:#fff`, err ? `✕ ${err}` : warn ? `⚠ ${warn}` : '✓'));
         b.onclick = () => { state.code = l.code; paint(); };
         side.append(b);
@@ -441,6 +443,7 @@
       frame.style.width = `${state.width}px`;
       frame.srcdoc = html;
       meta.textContent = '';
+      if (l.unsaved) meta.append(h('div', 'color:#b91c1c;font-weight:700', '● Не сохранено в UCC — проверяется код из редактора. Сохраните (Save), когда исправите.'));
       const tOpts = { registry, mode: state.mode, sections: state.sections, values: state.values };
       const line = (label, text) => {
         const d = h('div', '');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.19.0
+// @version      0.19.1
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -453,7 +453,9 @@
         const on = l.code === state.code;
         const b = h('button', `display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:3px;padding:6px 8px;border-radius:7px;border:1px solid ${on ? '#3b82f6' : 'transparent'};background:${on ? '#172a45' : 'transparent'};color:#e8eef8;cursor:pointer;font:600 12px system-ui,sans-serif`);
         b.type = 'button';
-        b.append(h('span', '', l.code.toUpperCase()));
+        const lab = h('span', '', l.code.toUpperCase());
+        if (l.unsaved) { lab.append(h('span', 'color:#f87171;margin-left:4px', '●')); lab.title = 'Не сохранено в UCC — проверяется то, что сейчас в редакторе'; }
+        b.append(lab);
         b.append(h('span', `font-size:11px;padding:1px 6px;border-radius:9px;background:${err ? '#b91c1c' : warn ? '#b45309' : '#15803d'};color:#fff`, err ? `✕ ${err}` : warn ? `⚠ ${warn}` : '✓'));
         b.onclick = () => { state.code = l.code; paint(); };
         side.append(b);
@@ -469,6 +471,7 @@
       frame.style.width = `${state.width}px`;
       frame.srcdoc = html;
       meta.textContent = '';
+      if (l.unsaved) meta.append(h('div', 'color:#b91c1c;font-weight:700', '● Не сохранено в UCC — проверяется код из редактора. Сохраните (Save), когда исправите.'));
       const tOpts = { registry, mode: state.mode, sections: state.sections, values: state.values };
       const line = (label, text) => {
         const d = h('div', '');
@@ -1571,11 +1574,24 @@
       if (!QA) { W.alert?.('RetKit: модуль проверки не загрузился — переустановите RetKit UCC Export'); return; }
       let mail;
       try { mail = await collect(templateId(), pageKind()); } catch (error) { W.alert?.(`RetKit: не прочитал письмо — ${error.message}`); return; }
+      const locales = mail.locales.map((l) => ({ code: String(l.code).toLowerCase(), subject: l.subject, html: l.html }));
+      // API отдаёт сохранённую версию. Открытая локаль берётся прямо из редактора UCC —
+      // с несохранёнными правками (иначе проверяем не то, что человек сейчас видит).
+      try {
+        const code = activeLocale();
+        const live = locales.find((l) => l.code === code);
+        if (live) {
+          const html = aceEditor().getValue();
+          const subj = subjectInput();
+          const subject = subj ? String(subj.value ?? '') : live.subject;
+          if (html && (html !== live.html || subject !== live.subject)) Object.assign(live, { html, subject, unsaved: true });
+        }
+      } catch {}
       QA.openInspector({
         title: `${mail.name}${pageKind() === 'preset' ? ' (пресет)' : ''}`,
         template: mail.name, // по имени шаблона берётся контракт письма (какие переменные передаёт сервис)
         env: `UCC ${envName(location.host)}`,
-        locales: mail.locales.map((l) => ({ code: String(l.code).toLowerCase(), subject: l.subject, html: l.html })),
+        locales,
         registry: gm.get(QA_REGISTRY, {}) || {},
         onSaveRegistry: (added) => gm.set(QA_REGISTRY, { ...(gm.get(QA_REGISTRY, {}) || {}), ...added }),
         onExport: (report) => {
@@ -1638,7 +1654,7 @@
       // Студия сама рисует кнопку «Перенести в UCC» (нижняя панель «Кода») и зовёт этот мост.
       try {
         W.__retkitUccBridge = {
-          version: '0.19.0',
+          version: '0.19.1',
           openFromStudio: () => openTransfer(studioSource()),
           openMoFromStudio: () => {
             const src = studioSource();
@@ -1732,7 +1748,7 @@
     try { document.addEventListener('visibilitychange', moBeat); } catch {}
     try { W.addEventListener('pagehide', () => gm.del(MO_PREFIX + TAB)); } catch {}
     W.__RetKitUccLink = {
-      version: '0.19.0',
+      version: '0.19.1',
       /** Письма, открытые сейчас во вкладках UCC: [{ id, name, microservice, locales, host }]. */
       tabs,
       /** Совместимость: первое открытое письмо. */
@@ -1829,7 +1845,7 @@
           for (const m of data.messages || []) {
             after = Math.max(after, m.id); saveAfter(after);
             if (m.from !== 'claude') continue;
-            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.19.0' }).catch(() => {}); continue; }
+            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.19.1' }).catch(() => {}); continue; }
             await handle(m);
           }
         } catch {
@@ -1851,7 +1867,7 @@
         setTimeout(wait, 1000);
       }
     } catch {}
-    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.19.0' }).catch(() => {});
+    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.19.1' }).catch(() => {});
     loop();
   }
 

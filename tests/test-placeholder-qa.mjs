@@ -57,4 +57,8 @@ assert.deepEqual(Object.keys(Q.compareLocales([{ code: 'en', html: ok }, { code:
 const dist = fs.readFileSync(new URL('../dist/retkit-ucc-export.user.js', import.meta.url), 'utf8');
 assert.match(dist, /root\.RetKitPlaceholderQA = /, 'сборка вставила модуль в userscript');
 assert.match(dist, /🧪 Проверить плейсхолдеры/);
+assert.match(dist, /const html = aceEditor\(\)\.getValue\(\);[\s\S]*unsaved: true/, 'открытая локаль — из редактора, с несохранёнными правками');
+// Ошибка из живого UCC 08.12: {{#level_name} — одна скобка.
+const live = Q.analyze('<p>Welcome{{#level_name} to {{level_name}}{{/level_name}}!</p>').issues.map((i) => i.type);
+assert.ok(live.includes('braces') && live.includes('section'), live.join(','));
 console.log('✓ placeholder QA: поломки, регистр, опечатки, секции, подстановка, пустые значения, сравнение локалей');
