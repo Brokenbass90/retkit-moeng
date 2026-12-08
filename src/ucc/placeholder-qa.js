@@ -348,6 +348,8 @@
       if (t.kind === 'comment') continue;
       if (t.kind === 'broken') { if (visible()) out += S({ kind: 'broken', raw: t.raw }); continue; }
       if (t.kind === 'var') {
+        // Отправка через UCC: футер {{embedded.*}} подставит сам UCC — оставляем как есть.
+        if (opts.keepEmbedded && /^embedded\./.test(t.key) && !t.spaced) { if (visible()) out += t.raw; continue; }
         // Неизвестный: без значения — красный токен; с вписанным значением — значение в красной рамке
         // (видно, как ляжет, и видно, что ключ не наш). Пробел в скобках — красный токен.
         const kind = t.spaced ? 'broken'
@@ -564,6 +566,14 @@
     });
   }
 
+  /** Subject с данными — простой текст (без HTML-экранирования). */
+  function subjectClean(text, opts = {}) {
+    return renderClean(String(text || ''), opts)
+      .replace(/<[^>]*>/g, '')
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+      .replace(/\s+/g, ' ').trim();
+  }
+
   /** Как письмо прочитается: видимый текст после подстановки (для агента). */
   function previewText(html, opts = {}) {
     const out = render(html, { ...opts, highlight: false });
@@ -698,6 +708,18 @@
           setTimeout(() => URL.revokeObjectURL(url), 3000);
         } catch (e) { if (root.alert) root.alert(`Не получилось скачать: ${e.message}`); }
       }));
+      if (o.onSendTest) {
+        head.append(btn('✉ Отправить тест', () => {
+          // Все локали — с текущими значениями и режимом; что отправлять, выбирается в окне отправки.
+          const opts = { registry, contract, mode: state.mode, sections: state.sections, values: state.values, keepEmbedded: true };
+          o.onSendTest({
+            current: state.code,
+            mode: state.mode,
+            errors: [...results.values()].reduce((s, r) => s + errorsOf(r), 0),
+            locales: locales.filter((l) => l.html.trim()).map((l) => ({ code: l.code, subject: subjectClean(l.subject, opts), html: renderClean(l.html, opts), errors: errorsOf(results.get(l.code)) })),
+          });
+        }));
+      }
       if (o.onExport) head.append(btn('⬇ Отчёт', () => o.onExport(report())));
       head.append(btn('✕', close));
     }
@@ -964,5 +986,5 @@
     return { close, report, results };
   }
 
-  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, CATS, linkChecks, isVerified, contractFor, analyze, check, previewText, renderClean, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
+  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, CATS, linkChecks, isVerified, contractFor, analyze, check, previewText, renderClean, subjectClean, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
 })(typeof window !== 'undefined' ? window : globalThis);

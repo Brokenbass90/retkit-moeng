@@ -408,6 +408,46 @@ assert.ok(partial.lines.some((l) => l.includes('pt_PT') && l.includes('did not k
   assert.ok(!store[key].some((b) => /^копия от /.test(b.from)), 'копия самого отката не копится');
 }
 
+// 0.23: «✉ Отправить тест» с данными — через песочницу PROD (retkit.test…), штатный POST …/test; письмо не трогается.
+{
+  const sb = { id: 777, name: 'retkit.test-sandbox', locales: [{ id: 71, locale: { short_name: 'en' }, subject: '', html_body: '' }] };
+  const reqs = [];
+  const f = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    const body = opts.body ? JSON.parse(opts.body) : undefined;
+    reqs.push({ method, url, body });
+    let status = 200; let data = {};
+    if (url === '/api/email/templates/777' && method === 'GET') data = sb;
+    else if (url === '/api/email/templates/888' && method === 'GET') data = { id: 888, name: 'loyalty-program.welcome.email', locales: [] };
+    else if (url === '/api/init') data = { locales: [{ id: 2, short_name: 'en' }, { id: 9, short_name: 'ar' }, { id: 3, short_name: 'es' }, { id: 4, short_name: 'pt' }, { id: 5, short_name: 'id' }, { id: 6, short_name: 'fr' }, { id: 7, short_name: 'th' }, { id: 8, short_name: 'vi' }, { id: 10, short_name: 'tl' }, { id: 11, short_name: 'hl' }] };
+    else if (url === '/api/email/templates/777/locales' && method === 'POST') { for (const x of body) sb.locales.push({ id: 70 + x.locale_id, locale: { short_name: x.locale_id === 9 ? 'ar' : 'xx' }, subject: '', html_body: '' }); }
+    else if (/^\/api\/email\/templates\/777\/locales\/\d+$/.test(url) && method === 'PUT') { Object.assign(sb.locales.find((l) => String(l.id) === url.split('/').pop()), body); status = 204; data = null; }
+    else if (url === '/api/email/templates/777/test' && method === 'POST') data = {};
+    else { status = 404; data = { error: 'nf' }; }
+    return { ok: status < 300, status, text: async () => (data == null ? '' : JSON.stringify(data)), json: async () => JSON.parse(JSON.stringify(data)) };
+  };
+  const pr = tab('ucc.iqoption.com', '/email-templates/60324/edit', { fetch: f, confirm: () => true, location: { host: 'ucc.iqoption.com', pathname: '/email-templates/60324/edit', reload() {} } });
+  pr.sandbox.document.querySelector = () => null;
+  pr.sandbox.document.querySelectorAll = () => [];
+  for (const fn of pr.timers) await fn();
+  const S = pr.sandbox.__retkitUccSendTest;
+  const r = await S.sendTestViaSandbox({ sandboxId: '777', emails: ['me@company.com'], locales: [
+    { code: 'en', subject: 'Your $25.00', html: '<p>$25.00</p>{{embedded.company_address}}' },
+    { code: 'ar', subject: 'AR $25.00', html: '<p dir="rtl">$25.00</p>' },
+  ] });
+  assert.equal(r.sent, 2);
+  assert.equal(sb.locales.find((l) => l.id === 71).html_body, '<p>$25.00</p>{{embedded.company_address}}', 'песочница получила письмо с данными, футер — UCC');
+  assert.equal(sb.locales.find((l) => l.id === 71).subject, 'Your $25.00');
+  const test = reqs.find((x) => x.url === '/api/email/templates/777/test');
+  assert.deepEqual(test.body, { locales: [71, 79], emails: ['me@company.com'] }, 'штатный тест UCC: id записей локалей + адреса');
+  assert.ok(!reqs.some((x) => /60324/.test(x.url) && x.method !== 'GET'), 'письмо человека (60324) не меняется (только чтение для плашки)');
+  assert.ok(!reqs.some((x) => /register|status/.test(x.url)), 'Ready не ставится');
+  // Не песочница — отказ без записи.
+  const n = reqs.length;
+  await assert.rejects(S.sendTestViaSandbox({ sandboxId: '888', emails: ['me@company.com'], locales: [{ code: 'en', subject: 's', html: 'h' }] }), /не песочница/);
+  assert.ok(reqs.slice(n).every((x) => x.method === 'GET'), 'в чужое письмо ничего не пишет');
+}
+
 // 11. MoEngage: перенос по ссылке UCC (вкладка UCC не нужна), каждый раз свежее; провал локали виден сразу и повторяется
 {
   let ver = 1;

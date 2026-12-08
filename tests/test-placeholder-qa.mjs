@@ -208,4 +208,12 @@ assert.match(ucc, /onSaveContracts: \(changed\) => gm\.set\(QA_CONTRACTS/, 'св
   assert.equal(clean, '<p>SALE10 $25.00 </p>', 'чистый HTML: без меток; вне контракта — пусто; сломанный — пусто');
   assert.doesNotMatch(Q.renderClean('<p>{{level_name}}</p>'), /<span/);
 }
+// Отправка теста через UCC: значения подставлены, футер {{embedded.*}} оставлен UCC.
+{
+  const html = '<p>Hi {{level_name}}, {{cashback_amount}}</p><a href="{{embedded.unsubscribe_link}}">u</a> {{embedded.company_address}}';
+  const out = Q.renderClean(html, { contract: Q.contractFor('cashback.cashback-credited'), keepEmbedded: true });
+  assert.equal(out, '<p>Hi , $25.00</p><a href="{{embedded.unsubscribe_link}}">u</a> {{embedded.company_address}}');
+  assert.equal(Q.subjectClean('Your {{cashback_amount}} & more', {}), 'Your $25.00 & more');
+  assert.equal(Q.subjectClean('{{#level_name}}{{level_name}}: {{/level_name}}gift', { mode: 'empty' }), 'gift');
+}
 console.log('✓ placeholder QA: поломки, регистр, опечатки, секции, подстановка, пустые значения, сравнение локалей');
