@@ -46,8 +46,9 @@ assert.deepEqual(Object.keys(Q.compareLocales([{ code: 'en', html: ok }, { code:
   const credited = Q.analyze('<p>As a {{level_name}} trader you get {{cashback_rate_percent}}%</p>', Q.DEFAULT_REGISTRY, { contract: Q.contractFor('cashback.cashback-credited.email') });
   assert.ok(credited.issues.some((i) => i.type === 'contract' && i.raw === '{{level_name}}'), 'level_name не передаётся в cashback-credited');
   const monthly = Q.analyze('<p>based on your <b>{{level_name}}</b> status.</p>', Q.DEFAULT_REGISTRY, { contract: Q.contractFor('loyalty-program.gift-box-monthly') });
-  assert.match(monthly.issues[0].message, /получится «based on your status\.»/);
-  assert.equal(monthly.issues[0].level, 'warn', 'пустой level_name — предупреждение, не ошибка');
+  assert.match(monthly.issues[0].message, /пустым: «based on your status\.»/);
+  assert.equal(monthly.issues[0].level, 'info', 'пустой level_name без обёртки — симуляция, не ошибка и не предупреждение');
+  assert.equal(monthly.issues[0].cat, 'sim');
   // Без контракта — общий словарь; эталона-локали нет: «норма» — большинство локалей.
   const cmp3 = Q.compareLocales([{ code: 'en', html: '{{level_name}}' }, { code: 'ar', html: '{{level_name}}{{level_name}}' }, { code: 'es', html: '{{level_name}}{{level_name}}' }]);
   assert.deepEqual(Object.keys(cmp3.diffs), ['en'], 'сломанный EN не становится эталоном');
@@ -61,4 +62,92 @@ assert.match(dist, /const html = aceEditor\(\)\.getValue\(\);[\s\S]*unsaved: tru
 // Ошибка из живого UCC 08.12: {{#level_name} — одна скобка.
 const live = Q.analyze('<p>Welcome{{#level_name} to {{level_name}}{{/level_name}}!</p>').issues.map((i) => i.type);
 assert.ok(live.includes('braces') && live.includes('section'), live.join(','));
+// ─── Ревью 08.12 (внешний осмотр) ───────────────────────────────────────
+{
+  const C = Q.contractFor('cashback.cashback-credited.email');
+  // 1. Превью по контракту: ключ, который письму не передают, не получает mock — ∅ красным.
+  const r1 = Q.render('<p>As a {{level_name}} trader: {{cashback_amount}}</p>', { contract: C });
+  assert.doesNotMatch(r1, /Gold/, 'level_name не передаётся в credited — Gold не подставляется');
+  assert.match(r1, /∅/);
+  assert.match(r1, /\$25\.00/);
+  assert.doesNotMatch(Q.render('<a href="x?l={{level_name}}">a</a>', { contract: C }), /Gold/, 'и в атрибуте пусто');
+  assert.match(Q.render('<p>{{#level_name}}X{{/level_name}}Y</p>', { contract: C }), /<p>Y<\/p>/, 'секция по ключу вне контракта — ложь');
+  assert.match(Q.render('<p>{{boxes_count}}</p>'), /#fee2e2/, 'устаревший ключ красным');
+  // 2. Пропавший плейсхолдер: есть у большинства, нет в этой локали — ошибка контракта.
+  const lc = Q.localeChecks([
+    { code: 'en', html: '<p>{{cashback_amount}} {{period_end}}</p>', subject: 'Your {{cashback_amount}}' },
+    { code: 'es', html: '<p>{{cashback_amount}} {{period_end}}</p>', subject: 'Tu {{cashback_amount}}' },
+    { code: 'fr', html: '<p>{{cashback_amount}}</p>', subject: 'Votre cashback' },
+    { code: 'de', html: '', subject: 'Ihr' },
+  ]);
+  const fr = lc.fr.map((i) => `${i.type}:${i.line}:${i.raw}`);
+  assert.ok(fr.includes('missing:HTML:{{period_end}}') && fr.includes('missing:Subject:{{cashback_amount}}'), fr.join(' | '));
+  assert.equal(lc.fr.find((i) => i.type === 'missing').cat, 'contract');
+  // 4. Пустая локаль — ошибка, а не тихо выкинута; в большинство не считается.
+  assert.ok(lc.de.some((i) => i.type === 'empty' && i.level === 'error'));
+  assert.ok(!lc.de.some((i) => i.type === 'missing'), 'пустой локали не пишем ещё и «пропал»');
+  // 6. Subject: пробелы по краям, не переведён, пусто.
+  const sc = Q.localeChecks([
+    { code: 'en', html: 'x', subject: 'Your cashback is waiting for you' },
+    { code: 'es', html: 'x', subject: 'Your cashback is waiting for you' },
+    { code: 'ar', html: 'x', subject: ' استردادك النقدي' },
+    { code: 'th', html: 'x', subject: '' },
+  ]);
+  assert.match(sc.es[0].message, /как в EN/);
+  assert.match(sc.ar[0].message, /Пробел в начале/);
+  assert.equal(sc.ar[0].fix, 'استردادك النقدي');
+  assert.ok(sc.th.some((i) => i.type === 'subject' && i.level === 'error'));
+  assert.equal(sc.en.length, 0);
+  // 3. Mustache: "0"/"false" — истина; false/0/''/[] — ложь; {{{x}}}, {{&x}} без экранирования; комментарии.
+  const sec = '{{#cashback_visible}}ON{{/cashback_visible}}';
+  assert.match(Q.render(sec, { values: { cashback_visible: 'false' } }), /ON/, 'строка "false" — истина, как в Mustache');
+  assert.match(Q.render(sec, { values: { cashback_visible: '0' } }), /ON/);
+  for (const v of [false, 0, '', []]) assert.doesNotMatch(Q.render(sec, { values: { cashback_visible: v } }), /ON/, `ложь: ${JSON.stringify(v)}`);
+  assert.match(Q.render('<p>{{{code}}}|{{&code}}|{{code}}</p>', { values: { code: '<b>1</b>' } }), /<b>1<\/b>\|<b>1<\/b>\|&lt;b&gt;1&lt;\/b&gt;/);
+  const cm = Q.analyze('<p>{{! это комментарий, не {{плейсхолдер }}A{{level_number}}</p>');
+  assert.equal(cm.issues.length, 0, cm.issues.map((i) => i.message).join(' | '));
+  assert.doesNotMatch(Q.render('<p>{{! заметка }}A</p>'), /заметка/);
+  // 7. Превью без запросов наружу.
+  const sp = Q.safePreview('<html><head><title>t</title></head><body><img src="https://t.example/open.gif" width="1" height="1"><img src="https://cdn.example/hero.png" width="600"><link rel="dns-prefetch" href="//x.example"></body></html>');
+  assert.match(sp, /Content-Security-Policy" content="default-src 'none'; img-src https: http: data:/);
+  assert.doesNotMatch(sp, /open\.gif|dns-prefetch/, 'пиксель и prefetch вырезаны');
+  assert.match(sp, /hero\.png/, 'обычные картинки остаются');
+  assert.match(Q.safePreview('<p>x</p>', { images: false }), /img-src data:;/, 'картинки можно выключить');
+  // 10. Группы в отчёте.
+  const g = Q.analyze('<p>{{levl_name}} {{boxes_count}} {{level_name}}</p>', Q.DEFAULT_REGISTRY, { contract: Q.contractFor('loyalty-program.gift-box-level-up') });
+  assert.deepEqual(JSON.parse(JSON.stringify(g.issues.map((i) => i.cat))), ['syntax', 'contract', 'sim']);
+}
+
+// 4/5/8/10. Окно на фейковом DOM: пустая локаль остаётся, контракт сохраняется, отчёт по группам, без контракта — «не проверен».
+{
+  const mkNode = (tag) => {
+    const n = { tagName: tag, style: {}, children: [], attrs: {}, textContent: '', innerHTML: '', value: '', select() {},
+      append(...c) { this.children.push(...c); }, appendChild(c) { this.children.push(c); return c; },
+      setAttribute(k, v) { this.attrs[k] = v; }, remove() {}, querySelectorAll() { return []; } };
+    Object.defineProperty(n.style, 'cssText', { set() {}, get() { return ''; } });
+    return n;
+  };
+  const doc = { body: mkNode('body'), createElement: mkNode, getElementById: () => null, addEventListener() {}, removeEventListener() {} };
+  const saved = {};
+  const w = { document: doc, innerWidth: 1400, addEventListener() {}, removeEventListener() {}, alert() {}, confirm: () => true };
+  const ctx2 = {}; ctx2.window = w; Object.assign(w, {}); vm.createContext(ctx2); vm.runInContext(src.replace(/typeof window !== 'undefined' \? window : globalThis/, 'window'), ctx2);
+  const Q2 = w.RetKitPlaceholderQA;
+  const ui = Q2.openInspector({ title: 'x', template: 'cashback.cashback-credited.email', locales: [
+    { code: 'en', html: '<p>{{cashback_amount}} {{period_end}}</p>', subject: 'A' },
+    { code: 'es', html: '<p>{{cashback_amount}} {{period_end}}</p>', subject: 'B' },
+    { code: 'pt', html: '<p>{{cashback_amount}}</p>', subject: 'C ' },
+    { code: 'ar', html: '   ', subject: 'D' },
+  ], onSaveContracts: (c) => Object.assign(saved, c) });
+  const rep = ui.report();
+  assert.deepEqual(JSON.parse(JSON.stringify(rep.locales.map((l) => l.code))), ['en', 'es', 'pt', 'ar'], 'пустая AR не выкинута');
+  assert.equal(rep.locales[3].issues.content[0].type, 'empty');
+  assert.equal(rep.locales[2].issues.contract[0].type, 'missing');
+  assert.equal(rep.checked.contract, 'cashback.cashback-credited');
+  assert.equal(rep.summary.contentErrors, 1);
+  const none = Q2.openInspector({ title: 'y', template: 'some.unknown.email', locales: [{ code: 'en', html: '<p>{{level_name}}</p>', subject: 'S' }] }).report();
+  assert.equal(none.checked.contract, false, 'без контракта — не проверен, а не «ок»');
+  assert.equal(none.summary.contractErrors, null);
+}
+const ucc = fs.readFileSync(new URL('../src/ucc/retkit-ucc-export.user.js', import.meta.url), 'utf8');
+assert.match(ucc, /onSaveContracts: \(changed\) => gm\.set\(QA_CONTRACTS/, 'свои контракты хранятся в Tampermonkey');
 console.log('✓ placeholder QA: поломки, регистр, опечатки, секции, подстановка, пустые значения, сравнение локалей');

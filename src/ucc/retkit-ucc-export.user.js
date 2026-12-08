@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.19.1
+// @version      0.20.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -1006,6 +1006,7 @@
     // Только чтение: берём все локали письма/пресета, проверяем и показываем
     // «аналог» письма с тестовыми значениями. Свой словарь — в хранилище Tampermonkey.
     const QA_REGISTRY = 'retkit.qa.registry';
+    const QA_CONTRACTS = 'retkit.qa.contracts'; // свои контракты писем (вкладка «Контракт»)
     async function openQA() {
       const QA = (typeof RetKitPlaceholderQA !== 'undefined' && RetKitPlaceholderQA) || (typeof window !== 'undefined' && window.RetKitPlaceholderQA) || W.RetKitPlaceholderQA;
       if (!QA) { W.alert?.('RetKit: модуль проверки не загрузился — переустановите RetKit UCC Export'); return; }
@@ -1031,6 +1032,8 @@
         locales,
         registry: gm.get(QA_REGISTRY, {}) || {},
         onSaveRegistry: (added) => gm.set(QA_REGISTRY, { ...(gm.get(QA_REGISTRY, {}) || {}), ...added }),
+        contracts: gm.get(QA_CONTRACTS, {}) || {},
+        onSaveContracts: (changed) => gm.set(QA_CONTRACTS, { ...(gm.get(QA_CONTRACTS, {}) || {}), ...changed }),
         onExport: (report) => {
           const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
           Object.assign(document.createElement('a'), { href: url, download: `qa-${safe(mail.name, 'mail')}.json` }).click();

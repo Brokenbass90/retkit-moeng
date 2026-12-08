@@ -5,10 +5,14 @@
  *   render(html, opts)        → «аналог конечного письма»: плейсхолдеры заменены
  *                               тестовыми значениями, сломанные — красным
  *   compareLocales(locales)   → расхождения плейсхолдеров между локалями
+ *   localeChecks(locales)     → пустые локали, Subject (пробелы, не переведён), пропавшие плейсхолдеры
+ *   safePreview(html)         → превью без запросов наружу (CSP, без пикселей)
  *   openInspector(opts)       → окно поверх страницы: локали слева, письмо, ошибки
  *
  * Только чтение. Ничего не отправляет наружу, ИИ не нужен: правила + парсер секций.
- * Синтаксис — Mustache, как в UCC: {{var}}, {{#sec}}…{{/sec}}, {{^sec}}…{{/sec}}, {{embedded.x}}.
+ * Синтаксис — Mustache, как в UCC: {{var}}, {{{raw}}}, {{&raw}}, {{! комментарий }},
+ * {{#sec}}…{{/sec}}, {{^sec}}…{{/sec}}, {{embedded.x}}. Истинность секций — как в mustache.js.
+ * Отчёт по группам: синтаксис / контракт / содержимое локали / симуляция пустых (не ошибка).
  */
 (function (root) {
   'use strict';
@@ -67,6 +71,15 @@
     return hit ? { name: hit, keys: contracts[hit] } : null;
   }
 
+  // Группы в отчёте: синтаксис / контракт письма / содержимое локали / симуляция (не ошибка).
+  const CAT = {
+    braces: 'syntax', case: 'syntax', typo: 'syntax', unknown: 'syntax', section: 'syntax', spaces: 'syntax',
+    deprecated: 'contract', contract: 'contract', missing: 'contract',
+    empty: 'content', subject: 'content',
+    optional: 'sim',
+  };
+  const CAT_TITLE = { syntax: 'Синтаксис', contract: 'Контракт письма', content: 'Содержимое локали', sim: 'Симуляция: если значение пустое (не ошибка)' };
+
   // Правильный токен: {{key}}, {{#key}}, {{^key}}, {{/key}}, {{{key}}}. Пробелы внутри допускаем, но предупреждаем.
   const TOKEN_RE = /\{\{(\{?)[ \t]*([#^\/!&]?)[ \t]*([A-Za-z_][\w.\-]*)[ \t]*(\}?)\}\}/g;
 
@@ -117,12 +130,16 @@
   function analyze(html, registry = DEFAULT_REGISTRY, opts = {}) {
     const contract = opts.contract || null;
     const src = String(html || '');
-    const scan = blankNonContent(src);
     const tokens = [];
     const issues = [];
     const keys = {};
+    // Комментарии Mustache {{! … }} — не плейсхолдеры: в письмо не попадают.
+    const scan = blankNonContent(src).replace(/\{\{![\s\S]*?\}\}/g, (m, i) => {
+      tokens.push({ index: i, length: m.length, raw: m, kind: 'comment', key: '' });
+      return m.replace(/[^\n]/g, ' ');
+    });
     const issue = (level, type, index, raw, message, fix) => issues.push({
-      level, type, message, line: lineAt(src, index), raw, snippet: snippetAt(src, index, raw.length), fix: fix || null, index,
+      level, type, cat: CAT[type] || 'syntax', message, line: lineAt(src, index), raw, snippet: snippetAt(src, index, raw.length), fix: fix || null, index,
     });
 
     let m;
@@ -138,7 +155,8 @@
       }
       if (sigil === '!') continue;
       const kind = sigil === '#' ? 'open' : sigil === '^' ? 'inv' : sigil === '/' ? 'close' : 'var';
-      tokens.push({ index: m.index, length: m[0].length, raw, kind, key });
+      // {{{x}}} и {{&x}} — без экранирования HTML (как в Mustache)
+      tokens.push({ index: m.index, length: m[0].length, raw, kind, key, unescaped: m[1] === '{' || sigil === '&' });
       const k = (kind === 'var' ? '' : sigil) + key;
       keys[k] = (keys[k] || 0) + 1;
       if (/^\{\{\{?[ \t]|[ \t]\}?\}\}$|[#^\/][ \t]/.test(raw)) {
@@ -219,7 +237,8 @@
         const endBlock = after.search(/<\/?(?:p|div|td|h\d|li)\b/i);
         if (endBlock >= 0) after = after.slice(0, endBlock);
         const shown = `${clean(before).slice(-40)}${clean(after).slice(0, 40)}`.replace(/\s+([.,!?:;)])/g, '$1').replace(/\s+/g, ' ').trim();
-        issue('warn', 'optional', t.index, t.raw, `${t.raw} может прийти пустым, а он вне секции {{#${t.key}}}…{{/${t.key}}} — получится «${shown.slice(0, 70)}»`, `{{#${t.key}}}…${t.raw}…{{/${t.key}}}`);
+        // Не ошибка: обёртку {{#key}} ставят, только где без значения рвётся текст. Здесь — показать, как прочитается.
+        issue('info', 'optional', t.index, t.raw, `Если ${t.raw} придёт пустым: «${shown.slice(0, 70)}»`, null);
       }
     }
     issues.sort((a, b) => a.index - b.index);
@@ -238,16 +257,23 @@
   function render(html, opts = {}) {
     const registry = opts.registry || DEFAULT_REGISTRY;
     const src = String(html || '');
-    const a = opts.analysis || analyze(src, registry);
+    const contract = opts.contract || null;
+    const a = opts.analysis || analyze(src, registry, { contract });
+    // Ключ, который сервис этому письму не передаёт (или устаревший): в реальном письме — пусто.
+    const offContract = (key) => Boolean(DEPRECATED[key]) || Boolean(contract && registry[key] && !/^embedded\./.test(key) && !contract.keys.includes(key));
+    const own = (key) => opts.values && Object.prototype.hasOwnProperty.call(opts.values, key);
     const valueOf = (key) => {
       if (opts.mode === 'empty') return '';
-      if (opts.values && Object.prototype.hasOwnProperty.call(opts.values, key)) return opts.values[key];
+      if (own(key)) return opts.values[key];
+      if (offContract(key)) return '';
       return registry[key] ? registry[key].mock : undefined;
     };
+    // Истинность — как в Mustache (mustache.js): ложь только false, 0, '', null, undefined, [].
+    // Строки "0" и "false" — истина.
     const truthy = (key) => {
       if (opts.sections && opts.sections[key] != null) return Boolean(opts.sections[key]);
       const v = valueOf(key);
-      return !(v === undefined || v === null || v === '' || v === false || v === 0 || v === '0' || v === 'false');
+      return !(v === undefined || v === null || v === '' || v === false || v === 0 || (Array.isArray(v) && !v.length));
     };
     const table = [];
     const S = (entry) => { table.push(entry); return `\u0000${table.length - 1}\u0000`; };
@@ -258,9 +284,11 @@
     for (const t of a.tokens) {
       if (visible()) out += src.slice(pos, t.index);
       pos = t.index + t.length;
+      if (t.kind === 'comment') continue;
       if (t.kind === 'broken') { if (visible()) out += S({ kind: 'broken', raw: t.raw }); continue; }
       if (t.kind === 'var') {
-        if (visible()) out += S({ kind: registry[t.key] ? 'var' : 'unknown', raw: t.raw, key: t.key, value: valueOf(t.key) });
+        const kind = !registry[t.key] ? 'unknown' : offContract(t.key) && !own(t.key) ? 'off' : 'var';
+        if (visible()) out += S({ kind, raw: t.raw, key: t.key, value: valueOf(t.key), unescaped: t.unescaped });
         continue;
       }
       // Секции сломаны — не прячем ничего, показываем метки секций жёлтым.
@@ -271,8 +299,12 @@
     }
     if (visible()) out += src.slice(pos);
     // Внутри тегов (атрибуты, href) — просто значение; в тексте — с подсветкой.
-    const plain = (e) => (e.kind === 'var' ? esc(e.value) : e.raw);
+    const val = (e) => (e.unescaped ? String(e.value == null ? '' : e.value) : esc(e.value));
+    const plain = (e) => (e.kind === 'var' ? val(e) : e.kind === 'off' ? '' : e.raw);
     const mark = (e) => {
+      if (e.kind === 'off') {
+        return `<span style="outline:2px dashed #dc2626;color:#b91c1c !important;font:700 11px monospace !important;border-radius:3px" title="${esc(e.raw)} не передаётся в это письмо — у пользователя здесь будет пусто">∅${opts.highlight ? esc(e.raw) : ''}</span>`;
+      }
       if (e.kind === 'broken' || e.kind === 'unknown') {
         return `<span style="background:#fee2e2 !important;color:#b91c1c !important;outline:2px solid #dc2626;border-radius:3px;font-weight:700 !important;font-family:monospace !important" title="Ошибка плейсхолдера">${esc(e.raw)}</span>`;
       }
@@ -281,7 +313,7 @@
       if (v === '' || v == null || v === false) {
         return opts.highlight ? `<span style="outline:1px dashed #f59e0b;color:#b45309 !important;font:11px monospace !important" title="${esc(e.raw)} — пусто">∅</span>` : '';
       }
-      return opts.highlight ? `<span style="background:rgba(34,197,94,.25) !important;outline:1px solid #16a34a;border-radius:3px" title="${esc(e.raw)}">${esc(v)}</span>` : esc(v);
+      return opts.highlight ? `<span style="background:rgba(34,197,94,.25) !important;outline:1px solid #16a34a;border-radius:3px" title="${esc(e.raw)}">${val(e)}</span>` : val(e);
     };
     return out.replace(/(<[^>]*>)|\u0000(\d+)\u0000/g, (all, tag, n) => {
       if (tag) return tag.replace(/\u0000(\d+)\u0000/g, (_m, i) => plain(table[i]));
@@ -319,10 +351,79 @@
     return { ref: 'большинство', rows, diffs };
   }
 
+  const baseKeys = (keys) => new Set(Object.keys(keys).filter((k) => keys[k] > 0).map((k) => k.replace(/^[#^\/]/, '')));
+  const isEn = (code) => /^en(\b|[-_]|$)/i.test(String(code || ''));
+
+  /**
+   * Проверки уровня локали (не синтаксис):
+   *   empty   — пустой HTML или пустой Subject;
+   *   subject — пробел в начале/конце темы, двойной пробел, тема как в EN (не переведена);
+   *   missing — плейсхолдер есть у строгого большинства локалей, а в этой пропал
+   *             (в теле и в Subject отдельно). Пустые локали в большинство не считаются.
+   * list: [{ code, html, subject }] → { [code]: issues[] }
+   */
+  function localeChecks(list, registry = DEFAULT_REGISTRY) {
+    const mk = (level, type, line, message, raw = '', fix = null) => ({ level, type, cat: CAT[type], message, line, raw, snippet: raw, fix, index: line === 'Subject' ? -1 : -2 });
+    const out = Object.fromEntries(list.map((l) => [l.code, []]));
+    const filled = list.filter((l) => String(l.html || '').trim());
+    for (const l of list) {
+      const iss = out[l.code];
+      if (!String(l.html || '').trim()) iss.push(mk('error', 'empty', 'HTML', 'Локаль пустая — пользователь с этим языком получит пустое письмо (или его не отправят).'));
+      const s = String(l.subject == null ? '' : l.subject);
+      if (!s.trim()) iss.push(mk('error', 'subject', 'Subject', 'Пустой Subject.'));
+      else {
+        if (/^\s|\s$/.test(s)) iss.push(mk('warn', 'subject', 'Subject', `Пробел в ${/^\s/.test(s) ? 'начале' : 'конце'} темы — в инбоксе виден как отступ.`, `«${s}»`, s.trim()));
+        if (/\S {2,}\S/.test(s)) iss.push(mk('warn', 'subject', 'Subject', 'Двойной пробел в теме.', `«${s}»`, s.replace(/ {2,}/g, ' ')));
+      }
+    }
+    const en = list.find((l) => isEn(l.code) && String(l.subject || '').trim());
+    if (en) {
+      for (const l of list) {
+        const s = String(l.subject || '').trim();
+        if (l === en || isEn(l.code) || !/\p{L}{3,}/u.test(s)) continue;
+        if (s === String(en.subject).trim()) out[l.code].push(mk('warn', 'subject', 'Subject', `Subject такой же, как в ${en.code.toUpperCase()} — не переведён?`, `«${s}»`));
+      }
+    }
+    if (filled.length > 2) {
+      for (const part of ['html', 'subject']) {
+        const sets = filled.map((l) => ({ code: l.code, keys: baseKeys(analyze(String(l[part] || ''), registry).keys) }));
+        const all = new Set(sets.flatMap((x) => [...x.keys]));
+        for (const k of all) {
+          const have = sets.filter((x) => x.keys.has(k)).length;
+          if (have * 2 <= sets.length) continue;
+          for (const x of sets) {
+            if (!x.keys.has(k)) out[x.code].push(mk('error', 'missing', part === 'subject' ? 'Subject' : 'HTML', `{{${k}}} есть в ${have} из ${sets.length} локалей, а здесь пропал${part === 'subject' ? ' из темы' : ''} — значение не покажется.`, `{{${k}}}`));
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Превью без сетевых запросов наружу: CSP запрещает всё, кроме картинок и стилей
+   * (картинки можно выключить), пиксели 1×1 и prefetch вырезаются. Открытие окна QA
+   * не засчитывается как открытие письма в трекинге.
+   */
+  function safePreview(html, { images = true, css = '' } = {}) {
+    let h = String(html || '')
+      .replace(/<img\b[^>]*>/gi, (tag) => (/\b(?:width|height)\s*=\s*["']?[01](?:px)?["'\s/>]|(?:width|height)\s*:\s*[01]px/i.test(tag) ? '<!-- retkit: пиксель удалён -->' : tag))
+      .replace(/<link\b[^>]*\brel\s*=\s*["']?(?:dns-prefetch|preconnect|prefetch|preload|prerender)[^>]*>/gi, '')
+      .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, '');
+    const img = images ? "https: http: data:" : 'data:';
+    const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${img}; style-src 'unsafe-inline' https: http:; font-src https: http: data:; media-src 'none'; form-action 'none'"><style>a{pointer-events:none}${images ? '' : 'img{outline:1px dashed #94a3b8}'}${css}</style>`;
+    if (/<head\b[^>]*>/i.test(h)) return h.replace(/<head\b[^>]*>/i, (m) => m + head);
+    if (/<html\b[^>]*>/i.test(h)) return h.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${head}</head>`);
+    return head + h;
+  }
+
   // ─── Окно ────────────────────────────────────────────────────────────────
   /**
-   * opts: { title, env, locales: [{ code, html, subject }], registry, onSaveRegistry(added), onExport(report),
-   *         previewCss — добавить CSS в превью (например, фон, если картинки не грузятся) }
+   * opts: { title, template, env, locales: [{ code, html, subject, unsaved }],
+   *         registry, contracts — свои дополнения словаря и контрактов (из хранилища),
+   *         onSaveRegistry(added), onSaveContracts(all), onExport(report),
+   *         previewCss — добавить CSS в превью }
+   * Пустые локали не выкидываются: это ошибка «пустая локаль».
    */
   function openInspector(o) {
     const doc = root.document;
@@ -330,24 +431,36 @@
     const old = doc.getElementById(ID);
     if (old) old.remove();
     const registry = { ...DEFAULT_REGISTRY, ...(o.registry || {}) };
-    const contract = o.contract === null ? null : (o.contract || contractFor(o.template || o.title, { ...CONTRACTS, ...(o.contracts || {}) }));
-    const locales = (o.locales || []).filter((l) => String(l.html || '').trim());
-    if (!locales.length) { if (root.alert) root.alert('В письме нет локалей с HTML'); return null; }
-    const state = { code: (locales.find((l) => /^en/i.test(l.code)) || locales[0]).code, mode: 'filled', highlight: true, width: 640, sections: {}, values: {}, tab: 'issues' };
+    const contracts = { ...CONTRACTS, ...(o.contracts || {}) };
+    const templateName = String(o.template || o.title || '').replace(/\.email$/i, '');
+    let contract = null;
+    const pickContract = () => { contract = o.contract === null ? null : (o.contract || contractFor(o.template || o.title, contracts)); };
+    pickContract();
+    const locales = (o.locales || []).map((l) => ({ ...l, html: String(l.html || ''), subject: l.subject == null ? '' : String(l.subject) }));
+    if (!locales.length) { if (root.alert) root.alert('В письме нет локалей'); return null; }
+    const filled = () => locales.filter((l) => l.html.trim());
+    const first = locales.find((l) => isEn(l.code) && l.html.trim()) || filled()[0] || locales[0];
+    const state = { code: first.code, mode: 'filled', highlight: true, images: true, width: 640, sections: {}, values: {}, tab: 'issues' };
     const results = new Map();
     let cmp = null;
     const runAll = () => {
       results.clear();
+      const extra = localeChecks(locales, registry);
       for (const l of locales) {
         const r = analyze(l.html, registry, { contract });
         // Subject проверяется теми же правилами; его ошибки — в общем списке локали.
-        const s = analyze(String(l.subject || ''), registry, { contract });
+        const s = analyze(l.subject, registry, { contract });
         for (const i of s.issues) { i.line = 'Subject'; i.index = -1; }
-        r.issues = [...s.issues, ...r.issues];
+        r.issues = [...extra[l.code], ...s.issues, ...r.issues];
         r.subjectKeys = s.keys;
         results.set(l.code, r);
       }
-      cmp = compareLocales(locales, registry);
+      cmp = compareLocales(filled(), registry);
+      // «Пропал совсем» уже ошибка missing — в предупреждениях о числе не дублируем.
+      for (const c of Object.keys(cmp.diffs)) {
+        cmp.diffs[c] = cmp.diffs[c].filter((d) => d.have !== 0);
+        if (!cmp.diffs[c].length) delete cmp.diffs[c];
+      }
     };
     runAll();
 
@@ -364,7 +477,7 @@
     const body = h('div', 'flex:1;display:flex;min-height:0');
     const side = h('div', 'width:150px;flex:0 0 150px;border-right:1px solid #1f2a3b;overflow:auto;padding:8px');
     const center = h('div', 'flex:1;display:flex;flex-direction:column;min-width:320px;background:#e5e7eb');
-    const panel = h('div', 'width:360px;flex:0 0 360px;border-left:1px solid #1f2a3b;overflow:auto;padding:10px 12px');
+    const panel = h('div', 'width:380px;flex:0 0 380px;border-left:1px solid #1f2a3b;overflow:auto;padding:10px 12px');
     // Узкое окно: локали — строкой сверху, ошибки — под письмом.
     const fit = () => {
       const w = root.innerWidth || 1400;
@@ -372,7 +485,7 @@
       body.style.flexDirection = narrow ? 'column' : 'row';
       side.style.cssText = narrow ? 'display:flex;flex-wrap:wrap;gap:4px;padding:6px 8px;border-bottom:1px solid #1f2a3b;flex:0 0 auto' : 'width:150px;flex:0 0 150px;border-right:1px solid #1f2a3b;overflow:auto;padding:8px';
       center.style.minHeight = narrow ? '55%' : '';
-      panel.style.cssText = narrow ? 'flex:1 1 40%;border-top:1px solid #1f2a3b;overflow:auto;padding:10px 12px;min-height:0' : 'width:360px;flex:0 0 360px;border-left:1px solid #1f2a3b;overflow:auto;padding:10px 12px';
+      panel.style.cssText = narrow ? 'flex:1 1 40%;border-top:1px solid #1f2a3b;overflow:auto;padding:10px 12px;min-height:0' : 'width:380px;flex:0 0 380px;border-left:1px solid #1f2a3b;overflow:auto;padding:10px 12px';
       for (const b of side.querySelectorAll('button')) b.style.width = narrow ? 'auto' : '100%';
     };
     try { root.addEventListener('resize', fit); } catch {}
@@ -387,29 +500,40 @@
     const frameBox = h('div', 'flex:1;overflow:auto;display:flex;justify-content:center;padding:14px');
     const frame = h('iframe', 'border:0;background:#fff;box-shadow:0 4px 20px rgba(0,0,0,.15);border-radius:6px;min-height:100%;height:2400px');
     frame.setAttribute('sandbox', ''); // без скриптов, форм и переходов: письмо — аналог, не рассылка
+    frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.setAttribute('title', 'Аналог письма');
     frameBox.append(frame);
     center.append(meta, frameBox);
     const current = () => locales.find((l) => l.code === state.code);
     const errorsOf = (r) => r.issues.filter((i) => i.level === 'error').length;
+    const warnsOf = (code) => results.get(code).issues.filter((i) => i.level === 'warn').length + ((cmp.diffs[code] || []).length ? 1 : 0);
+    const catCount = (cat, level) => [...results.values()].reduce((s, r) => s + r.issues.filter((i) => i.cat === cat && (!level || i.level === level)).length, 0);
 
     function paintHead() {
       head.textContent = '';
-      const total = [...results.values()].reduce((s, r) => s + errorsOf(r), 0);
-      const diffN = Object.keys(cmp.diffs).length;
-      const t = h('div', 'flex:1;min-width:220px');
+      const t = h('div', 'flex:1;min-width:260px');
       t.append(h('div', 'font-weight:700;font-size:15px', `🧪 Проверка плейсхолдеров · ${o.title || 'письмо'}`));
-      t.append(h('div', `font-size:12px;color:${total ? '#fca5a5' : '#86efac'}`,
-        `${locales.length} лок. · ${total ? `ошибок: ${total}` : 'ошибок нет'} · ${diffN ? `отличаются от большинства: ${diffN} лок.` : 'плейсхолдеры во всех локалях совпадают'}${o.env ? ` · ${o.env}` : ''}`));
+      // Сводка по группам. «Всё хорошо» не пишем, если что-то не проверялось (нет контракта).
+      const row = h('div', 'display:flex;gap:10px;flex-wrap:wrap;font-size:12px');
+      const pill = (label, n, notChecked) => row.append(h('span', `color:${notChecked ? '#fcd34d' : n ? '#fca5a5' : '#86efac'}`, notChecked ? `${label}: не проверен` : `${label}: ${n ? `✕ ${n}` : '✓'}`));
+      pill('Синтаксис', catCount('syntax', 'error'));
+      pill('Контракт', catCount('contract', 'error'), !contract);
+      pill('Локали и Subject', catCount('content', 'error'));
+      const warns = [...results.keys()].reduce((s, c) => s + warnsOf(c), 0);
+      row.append(h('span', `color:${warns ? '#fcd34d' : '#8b97ab'}`, `Предупреждения: ${warns}`));
+      row.append(h('span', 'color:#8b97ab', `Симуляция пустых: ${catCount('sim')}`));
+      row.append(h('span', 'color:#8b97ab', `${locales.length} лок.${o.env ? ` · ${o.env}` : ''}`));
+      t.append(row);
       const ct = h('div', `font-size:11px;color:${contract ? '#93c5fd' : '#fcd34d'}`, contract
-        ? `Контракт ${contract.name}: ${contract.keys.length} переменных + embedded.* (наведите — список)`
-        : 'Контракта для этого письма нет — проверка по общему словарю. Нужен список переменных от разработки.');
+        ? `Контракт ${contract.name}: ${contract.keys.length} переменных + embedded.* (наведите — список; править — вкладка «Контракт»)`
+        : 'Контракта для этого письма нет — проверены только синтаксис и словарь. Добавьте список переменных во вкладке «Контракт».');
       if (contract) ct.title = contract.keys.join('\n');
       t.append(ct);
       head.append(t);
       head.append(btn('С тестовыми данными', () => { state.mode = 'filled'; paint(); }, state.mode === 'filled'));
       head.append(btn('Пустые значения', () => { state.mode = 'empty'; paint(); }, state.mode === 'empty'));
       head.append(btn(state.highlight ? '◉ Подсветка' : '○ Подсветка', () => { state.highlight = !state.highlight; paint(); }, state.highlight));
+      head.append(btn(state.images ? '🖼 Картинки' : '🚫 Картинки', () => { state.images = !state.images; paint(); }, state.images));
       head.append(btn('Desktop', () => { state.width = 640; paint(); }, state.width === 640));
       head.append(btn('Mobile', () => { state.width = 375; paint(); }, state.width === 375));
       if (o.onExport) head.append(btn('⬇ Отчёт', () => o.onExport(report())));
@@ -421,12 +545,13 @@
       for (const l of locales) {
         const r = results.get(l.code);
         const err = errorsOf(r);
-        const warn = r.issues.length - err + ((cmp.diffs[l.code] || []).length ? 1 : 0);
+        const warn = warnsOf(l.code);
         const on = l.code === state.code;
         const b = h('button', `display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:3px;padding:6px 8px;border-radius:7px;border:1px solid ${on ? '#3b82f6' : 'transparent'};background:${on ? '#172a45' : 'transparent'};color:#e8eef8;cursor:pointer;font:600 12px system-ui,sans-serif`);
         b.type = 'button';
         const lab = h('span', '', l.code.toUpperCase());
         if (l.unsaved) { lab.append(h('span', 'color:#f87171;margin-left:4px', '●')); lab.title = 'Не сохранено в UCC — проверяется то, что сейчас в редакторе'; }
+        if (!l.html.trim()) lab.append(h('span', 'color:#fca5a5;margin-left:4px;font-weight:400', 'пусто'));
         b.append(lab);
         b.append(h('span', `font-size:11px;padding:1px 6px;border-radius:9px;background:${err ? '#b91c1c' : warn ? '#b45309' : '#15803d'};color:#fff`, err ? `✕ ${err}` : warn ? `⚠ ${warn}` : '✓'));
         b.onclick = () => { state.code = l.code; paint(); };
@@ -436,59 +561,71 @@
     function paintPreview() {
       const l = current();
       const r = results.get(l.code);
-      const opts = { registry, analysis: r, mode: state.mode, highlight: state.highlight, sections: state.sections, values: state.values };
-      let html = render(l.html, opts);
-      const extra = `<style>a{pointer-events:none}${o.previewCss || ''}</style>`;
-      html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${extra}</head>`) : `${extra}${html}`;
+      const opts = { registry, contract, analysis: r, mode: state.mode, highlight: state.highlight, sections: state.sections, values: state.values };
+      const html = l.html.trim()
+        ? render(l.html, opts)
+        : '<div style="font:600 16px system-ui,sans-serif;color:#b91c1c;padding:40px;text-align:center">Локаль пустая — в UCC нет HTML для этого языка</div>';
       frame.style.width = `${state.width}px`;
-      frame.srcdoc = html;
+      frame.srcdoc = safePreview(html, { images: state.images, css: o.previewCss || '' });
       meta.textContent = '';
       if (l.unsaved) meta.append(h('div', 'color:#b91c1c;font-weight:700', '● Не сохранено в UCC — проверяется код из редактора. Сохраните (Save), когда исправите.'));
-      const tOpts = { registry, mode: state.mode, sections: state.sections, values: state.values };
+      const tOpts = { registry, contract, mode: state.mode, sections: state.sections, values: state.values };
       const line = (label, text) => {
         const d = h('div', '');
         d.append(h('b', 'color:#475569;margin-right:6px', label));
-        const s = h('span', '');
-        s.innerHTML = text ? renderText(text, tOpts) : '<i style="color:#94a3b8">нет</i>';
+        const s = h('span', 'white-space:pre-wrap');
+        s.innerHTML = text ? renderText(text, tOpts) : '<i style="color:#b91c1c">нет</i>';
         d.append(s);
         meta.append(d);
       };
-      line('Subject:', l.subject || '');
+      line('Subject:', l.subject);
       const pre = (l.html.match(/<div[^>]*class="[^"]*preheader[^"]*"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || '';
       line('Preheader:', pre.replace(/<[^>]+>/g, '').replace(/&nbsp;|&raquo;|&zwnj;|&#8203;/g, ' ').replace(/[»\s]+$/g, '').replace(/\s+/g, ' ').trim());
     }
+    function card(i) {
+      const color = i.level === 'error' ? ['#2a1215', '#7f1d1d', '#fca5a5', '✕'] : i.level === 'warn' ? ['#2a2010', '#78350f', '#fcd34d', '⚠'] : ['#111a28', '#263246', '#93c5fd', 'ℹ'];
+      const c = h('div', `margin-bottom:8px;padding:8px 9px;border-radius:9px;background:${color[0]};border:1px solid ${color[1]}`);
+      const where = typeof i.line === 'number' ? `стр. ${i.line}: ` : i.line ? `${i.line}: ` : '';
+      c.append(h('div', `font-weight:700;color:${color[2]}`, `${color[3]} ${where}${i.message}`));
+      if (i.snippet) c.append(h('div', 'margin-top:4px;font:11px/1.4 ui-monospace,Menlo,monospace;color:#cbd5e1;word-break:break-all;white-space:pre-wrap', i.snippet));
+      if (i.fix) c.append(h('div', 'margin-top:4px;font:11px ui-monospace,Menlo,monospace;color:#86efac;white-space:pre-wrap', `Исправить на: ${i.fix}`));
+      if (i.type === 'unknown') {
+        const add = btn('+ Это правильный плейсхолдер — в словарь', () => {
+          const key = (i.raw.match(/[A-Za-z_][\w.]*/) || [''])[0];
+          const v = root.prompt ? root.prompt(`Тестовое значение для {{${key}}}`, 'test') : 'test';
+          if (v == null) return;
+          registry[key] = { mock: v, note: 'добавлено вручную' };
+          if (o.onSaveRegistry) o.onSaveRegistry({ [key]: registry[key] });
+          runAll();
+          paint();
+        });
+        add.style.marginTop = '6px';
+        c.append(add);
+      }
+      return c;
+    }
     function paintIssues(l, r) {
       const d = cmp.diffs[l.code] || [];
-      if (!r.issues.length && !d.length) panel.append(h('div', 'color:#86efac;font-weight:600', `✓ ${l.code.toUpperCase()}: плейсхолдеры в порядке`));
-      for (const i of r.issues) {
-        const err = i.level === 'error';
-        const c = h('div', `margin-bottom:8px;padding:8px 9px;border-radius:9px;background:${err ? '#2a1215' : '#2a2010'};border:1px solid ${err ? '#7f1d1d' : '#78350f'}`);
-        c.append(h('div', `font-weight:700;color:${err ? '#fca5a5' : '#fcd34d'}`, `${err ? '✕' : '⚠'} ${typeof i.line === 'number' ? `стр. ${i.line}` : i.line}: ${i.message}`));
-        c.append(h('div', 'margin-top:4px;font:11px/1.4 ui-monospace,Menlo,monospace;color:#cbd5e1;word-break:break-all', i.snippet));
-        if (i.fix) c.append(h('div', 'margin-top:4px;font:11px ui-monospace,Menlo,monospace;color:#86efac', `Исправить на: ${i.fix}`));
-        if (i.type === 'unknown') {
-          const add = btn('+ Это правильный плейсхолдер — в словарь', () => {
-            const key = (i.raw.match(/[A-Za-z_][\w.]*/) || [''])[0];
-            const v = root.prompt ? root.prompt(`Тестовое значение для {{${key}}}`, 'test') : 'test';
-            if (v == null) return;
-            registry[key] = { mock: v, note: 'добавлено вручную' };
-            if (o.onSaveRegistry) o.onSaveRegistry({ [key]: registry[key] });
-            runAll();
-            paint();
-          });
-          add.style.marginTop = '6px';
-          c.append(add);
-        }
-        panel.append(c);
+      const real = r.issues.filter((i) => i.level !== 'info');
+      if (!real.length && !d.length) {
+        panel.append(h('div', 'color:#86efac;font-weight:600', `✓ ${l.code.toUpperCase()}: ошибок и предупреждений нет`));
+        if (!contract) panel.append(h('div', 'color:#fcd34d;font-size:12px;margin-top:2px', 'Контракт не проверен — для этого письма нет списка переменных.'));
+      }
+      for (const cat of ['syntax', 'contract', 'content', 'sim']) {
+        const list = r.issues.filter((i) => i.cat === cat);
+        if (!list.length) continue;
+        panel.append(h('div', 'margin:10px 0 5px;color:#8b97ab;font-size:11px;text-transform:uppercase;letter-spacing:.03em', `${CAT_TITLE[cat]} · ${list.length}`));
+        if (cat === 'sim') panel.append(h('div', 'color:#8b97ab;font-size:11px;margin-bottom:5px', 'Как прочитается текст без значения. Обёртка {{#…}} нужна, только если фраза ломается; где остаётся лишь пробел — можно оставить.'));
+        for (const i of list) panel.append(card(i));
       }
       if (d.length) {
-        panel.append(h('div', 'margin:10px 0 4px;color:#fcd34d;font-weight:700', '⚠ Отличается от большинства локалей:'));
+        panel.append(h('div', 'margin:10px 0 4px;color:#fcd34d;font-weight:700', '⚠ Число повторов не как у большинства локалей:'));
         for (const x of d) panel.append(h('div', 'font:12px ui-monospace,Menlo,monospace;color:#e5e7eb;margin-bottom:2px', `{{${x.key}}}: здесь ${x.have}, у большинства ${x.ref}`));
         panel.append(h('div', 'color:#8b97ab;font-size:11px;margin-top:4px', 'Разное число — не всегда ошибка (грамматика языка), но посмотрите глазами.'));
       }
     }
     function paintValues(r) {
-      const keys = [...new Set(r.tokens.filter((t) => t.kind !== 'broken').map((t) => t.key))];
+      const keys = [...new Set(r.tokens.filter((t) => t.kind !== 'broken' && t.kind !== 'comment').map((t) => t.key))];
       const secs = [...new Set(r.tokens.filter((t) => t.kind === 'open' || t.kind === 'inv').map((t) => t.key))];
       if (secs.length) {
         panel.append(h('div', 'color:#8b97ab;font-size:11px;text-transform:uppercase;margin:4px 0', 'Секции {{#…}} — показать / спрятать'));
@@ -503,28 +640,42 @@
       }
       panel.append(h('div', 'color:#8b97ab;font-size:11px;text-transform:uppercase;margin:10px 0 4px', 'Тестовые значения'));
       for (const k of keys) {
+        const reg = registry[k];
+        const off = reg && contract && !/^embedded\./.test(k) && !contract.keys.includes(k);
         const row = h('label', 'display:block;margin-bottom:6px');
-        row.append(h('div', `font:11px ui-monospace,Menlo,monospace;color:${registry[k] ? '#93c5fd' : '#fca5a5'}`, `{{${k}}}${registry[k] ? '' : ' — неизвестный'}`));
-        const inp = h('input', 'width:100%;box-sizing:border-box;padding:6px 8px;border-radius:7px;border:1px solid #2a3647;background:#0a0f18;color:#e8eef8;font:12px system-ui,sans-serif');
-        inp.value = String(Object.prototype.hasOwnProperty.call(state.values, k) ? state.values[k] : ((registry[k] || {}).mock == null ? '' : registry[k].mock));
-        inp.oninput = () => { state.values[k] = inp.value; paintPreview(); };
+        row.append(h('div', `font:11px ui-monospace,Menlo,monospace;color:${!reg || off ? '#fca5a5' : '#93c5fd'}`, `{{${k}}}${!reg ? ' — неизвестный' : off ? ' — не передаётся в это письмо, у пользователя пусто' : ''}`));
+        const has = Object.prototype.hasOwnProperty.call(state.values, k);
+        const cur = has ? state.values[k] : (off ? '' : (reg || {}).mock);
+        let inp;
+        if (reg && reg.type === 'bool') {
+          // Логические — выбором: строка "false" в Mustache — это истина.
+          inp = h('select', 'width:100%;box-sizing:border-box;padding:6px 8px;border-radius:7px;border:1px solid #2a3647;background:#0a0f18;color:#e8eef8;font:12px system-ui,sans-serif');
+          for (const [lab, v] of [['true — показать', 'true'], ['false — спрятать', 'false']]) { const op = h('option', '', lab); op.value = v; inp.append(op); }
+          inp.value = cur ? 'true' : 'false';
+          inp.onchange = () => { state.values[k] = inp.value === 'true'; paintPreview(); };
+        } else {
+          inp = h('input', 'width:100%;box-sizing:border-box;padding:6px 8px;border-radius:7px;border:1px solid #2a3647;background:#0a0f18;color:#e8eef8;font:12px system-ui,sans-serif');
+          inp.value = String(cur == null ? '' : cur);
+          inp.oninput = () => { state.values[k] = inp.value; paintPreview(); };
+        }
         row.append(inp);
         panel.append(row);
       }
-      panel.append(h('div', 'color:#8b97ab;font-size:11px;margin-top:6px', 'Значения — только для этой проверки. Попробуйте длинное имя, ноль, пусто — как ляжет вёрстка.'));
+      panel.append(h('div', 'color:#8b97ab;font-size:11px;margin-top:6px', 'Значения — только для этой проверки. Попробуйте длинное имя, ноль, пусто — как ляжет вёрстка. Секции считаются по правилам Mustache: пусто, false и 0 — ложь; строки "0" и "false" — истина.'));
     }
     function paintCompare() {
-      panel.append(h('div', 'color:#8b97ab;margin-bottom:6px', 'Сколько раз плейсхолдер встречается в каждой локали. Жёлтое — не как у большинства локалей (если большинство есть: с 3 локалей). Красный ключ — нет в словаре.'));
+      panel.append(h('div', 'color:#8b97ab;margin-bottom:6px', 'Сколько раз плейсхолдер встречается в каждой локали (пустые локали не считаются). Жёлтое — не как у большинства локалей (если большинство есть: с 3 локалей). Красный ключ — нет в словаре.'));
       const box = h('div', 'overflow:auto');
       const tbl = h('table', 'border-collapse:collapse;font:11px ui-monospace,Menlo,monospace');
       const hr = h('tr', '');
       hr.append(h('th', 'text-align:left;padding:3px 6px;color:#8b97ab;position:sticky;left:0;background:#0b111b', 'плейсхолдер'));
-      for (const x of locales) hr.append(h('th', 'padding:3px 5px;color:#8b97ab', x.code.toUpperCase()));
+      const cols = filled();
+      for (const x of cols) hr.append(h('th', 'padding:3px 5px;color:#8b97ab', x.code.toUpperCase()));
       tbl.append(hr);
       for (const row of cmp.rows) {
         const tr = h('tr', 'border-top:1px solid #1f2a3b');
         tr.append(h('td', `padding:3px 6px;white-space:nowrap;position:sticky;left:0;background:#0b111b;color:${registry[row.key.replace(/^[#^\/]/, '')] ? '#e8eef8' : '#fca5a5'}`, row.key));
-        for (const x of locales) {
+        for (const x of cols) {
           const n = row.counts[x.code];
           const okN = row.ref == null ? null : n === row.ref;
           tr.append(h('td', `padding:3px 5px;text-align:center;color:${okN == null ? '#cbd5e1' : okN ? '#86efac' : '#fcd34d'};font-weight:${okN === false ? 700 : 400}`, String(n)));
@@ -533,24 +684,99 @@
       }
       box.append(tbl);
       panel.append(box);
+      // Subject всех локалей рядом — видно непереведённое и чужую тему.
+      panel.append(h('div', 'color:#8b97ab;font-size:11px;text-transform:uppercase;margin:12px 0 4px', 'Subject по локалям'));
+      for (const l of locales) {
+        const r = h('div', 'display:flex;gap:6px;margin-bottom:3px;font-size:12px');
+        r.append(h('b', 'flex:0 0 28px;color:#8b97ab', l.code.toUpperCase()));
+        r.append(h('span', `white-space:pre-wrap;color:${l.subject.trim() ? '#e8eef8' : '#fca5a5'}`, l.subject.trim() ? `«${l.subject}»` : 'нет'));
+        panel.append(r);
+      }
+    }
+    function paintContract() {
+      const ta = 'width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid #2a3647;background:#0a0f18;color:#e8eef8;font:12px/1.5 ui-monospace,Menlo,monospace';
+      const name = contract ? contract.name : templateName;
+      panel.append(h('div', 'color:#8b97ab;font-size:12px;margin-bottom:6px', `Какие переменные сервис передаёт письму ${name || '(без имени)'}. По одной в строке, без скобок; embedded.* разрешены всегда. Ключ не из списка — ошибка «не передаётся», в превью ∅.`));
+      const area = h('textarea', `${ta};height:170px`);
+      area.value = contract ? contract.keys.join('\n') : '';
+      panel.append(area);
+      const row = h('div', 'display:flex;gap:6px;margin:6px 0 14px;flex-wrap:wrap');
+      row.append(btn('Сохранить контракт', () => {
+        const keys = [...new Set(area.value.split(/[\s,;]+/).map((x) => x.replace(/[{}#^\/]/g, '').trim()).filter(Boolean))];
+        if (!name) return;
+        if (!keys.length) { if (root.alert) root.alert('Список пуст — контракт не сохранён'); return; }
+        const unknown = keys.filter((k) => !registry[k]);
+        if (unknown.length && root.confirm && !root.confirm(`Этих ключей нет в словаре: ${unknown.join(', ')}. Всё равно сохранить? (Добавьте их в словарь через «+ в словарь» или импорт.)`)) return;
+        contracts[name] = keys;
+        if (o.onSaveContracts) o.onSaveContracts({ [name]: keys });
+        pickContract();
+        runAll();
+        paint();
+      }));
+      panel.append(row);
+      panel.append(h('div', 'color:#8b97ab;font-size:11px;text-transform:uppercase;margin-bottom:4px', 'Словарь и контракты — экспорт / импорт'));
+      panel.append(h('div', 'color:#8b97ab;font-size:12px;margin-bottom:6px', 'JSON { registry, contracts } — чтобы передать коллеге или сохранить. Импорт добавляет к своему, встроенное не удаляет.'));
+      const io = h('textarea', `${ta};height:120px`);
+      io.placeholder = '{"registry":{"new_key":{"mock":"test"}},"contracts":{"namespace.template":["new_key"]}}';
+      panel.append(io);
+      const row2 = h('div', 'display:flex;gap:6px;margin-top:6px;flex-wrap:wrap');
+      row2.append(btn('⬆ Экспорт в поле', () => {
+        const own = Object.fromEntries(Object.entries(registry).filter(([k]) => !DEFAULT_REGISTRY[k] || (o.registry || {})[k]));
+        const ownC = Object.fromEntries(Object.entries(contracts).filter(([k, v]) => !CONTRACTS[k] || CONTRACTS[k] !== v));
+        io.value = JSON.stringify({ registry: own, contracts: ownC }, null, 2);
+        io.select();
+      }));
+      row2.append(btn('⬇ Импорт из поля', () => {
+        let data;
+        try { data = JSON.parse(io.value); } catch (e) { if (root.alert) root.alert(`Не JSON: ${e.message}`); return; }
+        const reg = data && typeof data.registry === 'object' && data.registry ? data.registry : {};
+        const con = data && typeof data.contracts === 'object' && data.contracts ? data.contracts : {};
+        const badC = Object.entries(con).filter(([, v]) => !Array.isArray(v) || v.some((x) => typeof x !== 'string'));
+        if (badC.length) { if (root.alert) root.alert(`Контракт должен быть списком строк: ${badC.map(([k]) => k).join(', ')}`); return; }
+        const cleanReg = {};
+        for (const [k, v] of Object.entries(reg)) if (/^[A-Za-z_][\w.\-]*$/.test(k) && v && typeof v === 'object') cleanReg[k] = { mock: v.mock == null ? '' : v.mock, ...(v.type ? { type: String(v.type) } : {}), ...(v.optional ? { optional: true } : {}), note: v.note ? String(v.note) : 'импорт' };
+        Object.assign(registry, cleanReg);
+        Object.assign(contracts, con);
+        if (o.onSaveRegistry && Object.keys(cleanReg).length) o.onSaveRegistry(cleanReg);
+        if (o.onSaveContracts && Object.keys(con).length) o.onSaveContracts(con);
+        pickContract();
+        runAll();
+        paint();
+        if (root.alert) root.alert(`Импортировано: ключей ${Object.keys(cleanReg).length}, контрактов ${Object.keys(con).length}`);
+      }));
+      panel.append(row2);
     }
     function paintPanel() {
       panel.textContent = '';
       const l = current();
       const r = results.get(l.code);
       const tabs = h('div', 'display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap');
-      tabs.append(btn(`Ошибки ${l.code.toUpperCase()} (${r.issues.length + ((cmp.diffs[l.code] || []).length ? 1 : 0)})`, () => { state.tab = 'issues'; paintPanel(); }, state.tab === 'issues'));
+      const n = r.issues.filter((i) => i.level !== 'info').length + ((cmp.diffs[l.code] || []).length ? 1 : 0);
+      tabs.append(btn(`Ошибки ${l.code.toUpperCase()} (${n})`, () => { state.tab = 'issues'; paintPanel(); }, state.tab === 'issues'));
       tabs.append(btn('Значения', () => { state.tab = 'values'; paintPanel(); }, state.tab === 'values'));
       tabs.append(btn('Все локали', () => { state.tab = 'compare'; paintPanel(); }, state.tab === 'compare'));
+      tabs.append(btn('Контракт', () => { state.tab = 'contract'; paintPanel(); }, state.tab === 'contract'));
       panel.append(tabs);
       if (state.tab === 'issues') paintIssues(l, r);
       else if (state.tab === 'values') paintValues(r);
+      else if (state.tab === 'contract') paintContract();
       else paintCompare();
     }
     function report() {
+      const strip = ({ index, ...x }) => x;
+      const byCat = (list) => Object.fromEntries(['syntax', 'contract', 'content', 'sim'].map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
       return {
-        title: o.title, env: o.env, at: new Date().toISOString(),
-        locales: locales.map((l) => ({ code: l.code, issues: results.get(l.code).issues.map(({ index, ...x }) => x), diffs: cmp.diffs[l.code] || [] })),
+        title: o.title, template: o.template || null, env: o.env, at: new Date().toISOString(),
+        // Что реально проверялось: без контракта «контракт» не проверен, а не «ок».
+        checked: { syntax: true, contract: contract ? contract.name : false, content: true, simulation: true },
+        summary: {
+          syntaxErrors: catCount('syntax', 'error'),
+          contractErrors: contract ? catCount('contract', 'error') : null,
+          contentErrors: catCount('content', 'error'),
+          warnings: [...results.keys()].reduce((s, c) => s + warnsOf(c), 0),
+          simulation: catCount('sim'),
+        },
+        locales: locales.map((l) => ({ code: l.code, unsaved: Boolean(l.unsaved), empty: !l.html.trim(), subject: l.subject, issues: byCat(results.get(l.code).issues), diffs: cmp.diffs[l.code] || [] })),
       };
     }
     function paint() { paintHead(); paintSide(); paintPreview(); paintPanel(); fit(); }
@@ -558,5 +784,5 @@
     return { close, report, results };
   }
 
-  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, contractFor, analyze, render, renderText, compareLocales, openInspector };
+  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, contractFor, analyze, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
 })(typeof window !== 'undefined' ? window : globalThis);

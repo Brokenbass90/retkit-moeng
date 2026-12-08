@@ -8206,7 +8206,7 @@ module.exports = { isRtlLocale, applyRtl };
       barButton.style.background = ready ? '#15803d' : '';
       barButton.style.color = ready ? '#fff' : '';
     }
-    root.document.getElementById('retkit-mo-ucc-banner')?.remove(); // полоса из 0.11.3 больше не нужна
+    root.document?.getElementById('retkit-mo-ucc-banner')?.remove(); // полоса из 0.11.3 больше не нужна
   }
   function bindButton(button) { barButton = button; paint(); }
 
@@ -8219,7 +8219,9 @@ module.exports = { isRtlLocale, applyRtl };
     l.onPush?.((req) => { if (req?.transfer) open(req); });
   }
   const tickUi = () => { start(); paint(); };
-  if (typeof setInterval === 'function') setInterval(tickUi, 2000); else root.setInterval?.(tickUi, 2000);
+  // unref: в Node (тесты) таймер не держит процесс; в браузере возвращается число — не влияет.
+  const uiTimer = typeof setInterval === 'function' ? setInterval(tickUi, 2000) : root.setInterval?.(tickUi, 2000);
+  uiTimer?.unref?.();
   try { root.addEventListener?.('retkit:ucc-link-ready', start); } catch {}
 
   // ─── Конвейер: команды из почтового ящика RetKit bridge (127.0.0.1:43118) ──
