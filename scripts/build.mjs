@@ -64,6 +64,12 @@ console.log(`Built ${path.relative(root, distPath)} (${Buffer.byteLength(output)
 const uccSrc = path.join(root, 'src/ucc/retkit-ucc-export.user.js');
 if (fs.existsSync(uccSrc)) {
   const uccDist = path.join(root, 'dist/retkit-ucc-export.user.js');
-  fs.copyFileSync(uccSrc, uccDist);
+  // Модули вставляются по метке /* @include <файл> … */ — userscript остаётся одним файлом.
+  const uccCode = fs.readFileSync(uccSrc, 'utf8').replace(/\/\* @include ([\w.-]+\.js)[^*]*\*\//g, (all, file) => {
+    const inc = path.join(root, 'src/ucc', file);
+    if (!fs.existsSync(inc)) throw new Error(`build: нет ${inc}`);
+    return `/* ── ${file} ── */\n${fs.readFileSync(inc, 'utf8')}`;
+  });
+  fs.writeFileSync(uccDist, uccCode);
   console.log(`Built ${path.relative(root, uccDist)}`);
 }

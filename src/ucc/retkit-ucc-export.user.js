@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.17.0
+// @version      0.18.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -24,6 +24,8 @@
 // @sandbox      JavaScript
 // @run-at       document-idle
 // ==/UserScript==
+
+/* @include placeholder-qa.js — проверка плейсхолдеров (сборка вставляет сюда src/ucc/placeholder-qa.js) */
 
 /*
  * Зачем: перенос системных писем из UCC (в MoEngage и куда угодно) — это
@@ -988,6 +990,7 @@
         try { const r = await exportZip(templateId()); out.textContent = `✓ ZIP: ${r.locales} локалей`; out.style.color = '#86efac'; }
         catch (error) { out.textContent = `✕ ${error.message}`; out.style.color = '#fecaca'; }
       }));
+      menu.append(itemButton('🧪 Проверить плейсхолдеры', 'все локали: ошибки красным, письмо с тестовыми данными', () => { menu.remove(); openQA(); }));
       const to = envName(otherHost(location.host));
       menu.append(itemButton(`⇄ Перенести в UCC ${to}`, `в то же письмо в ${to}: код + Subject по локалям`, () => openTransfer()));
 
@@ -997,6 +1000,29 @@
       menu.append(itemButton('→ Перенести в MoEngage', mo.length ? `открыто: ${mo.map(moLabel).join(', ')}` : 'сначала откройте письмо в MoEngage', () => openMoTransfer(uccMoSource())));
       menu.append(out);
       document.body.appendChild(menu);
+    }
+
+    // ─── Проверка плейсхолдеров (src/ucc/placeholder-qa.js) ──────────────────
+    // Только чтение: берём все локали письма/пресета, проверяем и показываем
+    // «аналог» письма с тестовыми значениями. Свой словарь — в хранилище Tampermonkey.
+    const QA_REGISTRY = 'retkit.qa.registry';
+    async function openQA() {
+      const QA = (typeof RetKitPlaceholderQA !== 'undefined' && RetKitPlaceholderQA) || (typeof window !== 'undefined' && window.RetKitPlaceholderQA) || W.RetKitPlaceholderQA;
+      if (!QA) { W.alert?.('RetKit: модуль проверки не загрузился — переустановите RetKit UCC Export'); return; }
+      let mail;
+      try { mail = await collect(templateId(), pageKind()); } catch (error) { W.alert?.(`RetKit: не прочитал письмо — ${error.message}`); return; }
+      QA.openInspector({
+        title: `${mail.name}${pageKind() === 'preset' ? ' (пресет)' : ''}`,
+        env: `UCC ${envName(location.host)}`,
+        locales: mail.locales.map((l) => ({ code: String(l.code).toLowerCase(), subject: l.subject, html: l.html })),
+        registry: gm.get(QA_REGISTRY, {}) || {},
+        onSaveRegistry: (added) => gm.set(QA_REGISTRY, { ...(gm.get(QA_REGISTRY, {}) || {}), ...added }),
+        onExport: (report) => {
+          const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+          Object.assign(document.createElement('a'), { href: url, download: `qa-${safe(mail.name, 'mail')}.json` }).click();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+        },
+      });
     }
 
     function syncPill() {
@@ -1051,7 +1077,7 @@
       // Студия сама рисует кнопку «Перенести в UCC» (нижняя панель «Кода») и зовёт этот мост.
       try {
         W.__retkitUccBridge = {
-          version: '0.17.0',
+          version: '0.18.0',
           openFromStudio: () => openTransfer(studioSource()),
           openMoFromStudio: () => {
             const src = studioSource();
@@ -1145,7 +1171,7 @@
     try { document.addEventListener('visibilitychange', moBeat); } catch {}
     try { W.addEventListener('pagehide', () => gm.del(MO_PREFIX + TAB)); } catch {}
     W.__RetKitUccLink = {
-      version: '0.17.0',
+      version: '0.18.0',
       /** Письма, открытые сейчас во вкладках UCC: [{ id, name, microservice, locales, host }]. */
       tabs,
       /** Совместимость: первое открытое письмо. */
@@ -1242,7 +1268,7 @@
           for (const m of data.messages || []) {
             after = Math.max(after, m.id); saveAfter(after);
             if (m.from !== 'claude') continue;
-            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.17.0' }).catch(() => {}); continue; }
+            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.18.0' }).catch(() => {}); continue; }
             await handle(m);
           }
         } catch {
@@ -1264,7 +1290,7 @@
         setTimeout(wait, 1000);
       }
     } catch {}
-    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.17.0' }).catch(() => {});
+    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.18.0' }).catch(() => {});
     loop();
   }
 
