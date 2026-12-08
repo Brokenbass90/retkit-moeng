@@ -408,19 +408,25 @@ assert.ok(partial.lines.some((l) => l.includes('pt_PT') && l.includes('did not k
   assert.ok(!store[key].some((b) => /^копия от /.test(b.from)), 'копия самого отката не копится');
 }
 
-// 0.23: «✉ Отправить тест» с данными — через песочницу PROD (retkit.test…), штатный POST …/test; письмо не трогается.
+// 0.24: «✉ Отправить тест» с данными — служебная копия письма в PROD создаётся сама (Replicate, POST …/copy),
+// тест — штатным POST …/test из неё. Само письмо не меняется.
 {
-  const sb = { id: 777, name: 'retkit.test-sandbox', locales: [{ id: 71, locale: { short_name: 'en' }, subject: '', html_body: '' }] };
+  const src = { id: 60324, name: 'cashback.cashback-credited.email', brand_id: 1, company_id: 3, email_sender_id: 5, email_category_id: 2, microservice_name: 'retention', status_id: 2,
+    locales: [{ id: 11, locale_id: 2, locale: { short_name: 'en' }, subject: 'S', html_body: '<p>{{cashback_amount}}</p>' }] };
+  const srcBefore = JSON.stringify(src);
+  let sb = null;
   const reqs = [];
   const f = async (url, opts = {}) => {
     const method = opts.method || 'GET';
     const body = opts.body ? JSON.parse(opts.body) : undefined;
     reqs.push({ method, url, body });
     let status = 200; let data = {};
-    if (url === '/api/email/templates/777' && method === 'GET') data = sb;
-    else if (url === '/api/email/templates/888' && method === 'GET') data = { id: 888, name: 'loyalty-program.welcome.email', locales: [] };
-    else if (url === '/api/init') data = { locales: [{ id: 2, short_name: 'en' }, { id: 9, short_name: 'ar' }, { id: 3, short_name: 'es' }, { id: 4, short_name: 'pt' }, { id: 5, short_name: 'id' }, { id: 6, short_name: 'fr' }, { id: 7, short_name: 'th' }, { id: 8, short_name: 'vi' }, { id: 10, short_name: 'tl' }, { id: 11, short_name: 'hl' }] };
-    else if (url === '/api/email/templates/777/locales' && method === 'POST') { for (const x of body) sb.locales.push({ id: 70 + x.locale_id, locale: { short_name: x.locale_id === 9 ? 'ar' : 'xx' }, subject: '', html_body: '' }); }
+    if (url === '/api/email/templates/60324' && method === 'GET') data = src;
+    else if (url.startsWith('/api/email/templates?page=') && method === 'GET') data = { data: sb ? [{ id: sb.id, name: sb.name, brand_id: sb.brand_id }] : [] };
+    else if (url === '/api/email/templates/60324/copy' && method === 'POST') { sb = { id: 777, name: body.name, brand_id: body.brand_id, company_id: body.company_id, email_sender_id: body.email_sender_id, locales: body.locales.map((l, i) => ({ id: 71 + i, locale_id: l.locale_id, locale: { short_name: 'en' }, subject: 'S', html_body: '<p>{{cashback_amount}}</p>' })) }; data = { id: 777 }; }
+    else if (url === '/api/email/templates/777' && method === 'GET') data = sb;
+    else if (url === '/api/init') data = { locales: [{ id: 2, short_name: 'en' }, { id: 9, short_name: 'ar' }, { id: 3, short_name: 'es' }, { id: 4, short_name: 'pt' }, { id: 5, short_name: 'id' }, { id: 6, short_name: 'fr' }, { id: 7, short_name: 'th' }, { id: 8, short_name: 'vi' }, { id: 10, short_name: 'tl' }, { id: 12, short_name: 'hl' }] };
+    else if (url === '/api/email/templates/777/locales' && method === 'POST') { for (const x of body) sb.locales.push({ id: 70 + x.locale_id, locale_id: x.locale_id, locale: { short_name: x.locale_id === 9 ? 'ar' : 'xx' }, subject: '', html_body: '' }); }
     else if (/^\/api\/email\/templates\/777\/locales\/\d+$/.test(url) && method === 'PUT') { Object.assign(sb.locales.find((l) => String(l.id) === url.split('/').pop()), body); status = 204; data = null; }
     else if (url === '/api/email/templates/777/test' && method === 'POST') data = {};
     else { status = 404; data = { error: 'nf' }; }
@@ -431,21 +437,21 @@ assert.ok(partial.lines.some((l) => l.includes('pt_PT') && l.includes('did not k
   pr.sandbox.document.querySelectorAll = () => [];
   for (const fn of pr.timers) await fn();
   const S = pr.sandbox.__retkitUccSendTest;
-  const r = await S.sendTestViaSandbox({ sandboxId: '777', emails: ['me@company.com'], locales: [
-    { code: 'en', subject: 'Your $25.00', html: '<p>$25.00</p>{{embedded.company_address}}' },
-    { code: 'ar', subject: 'AR $25.00', html: '<p dir="rtl">$25.00</p>' },
-  ] });
+  const mail = { host: 'ucc.iqoption.com', id: 60324, name: 'cashback.cashback-credited.email' };
+  const locs = [{ code: 'en', subject: 'Your $25.00', html: '<p>$25.00</p>{{embedded.company_address}}' }, { code: 'ar', subject: 'AR $25.00', html: '<p dir="rtl">$25.00</p>' }];
+  const r = await S.sendTestViaSandbox({ mail, emails: ['me@company.com'], locales: locs });
   assert.equal(r.sent, 2);
-  assert.equal(sb.locales.find((l) => l.id === 71).html_body, '<p>$25.00</p>{{embedded.company_address}}', 'песочница получила письмо с данными, футер — UCC');
-  assert.equal(sb.locales.find((l) => l.id === 71).subject, 'Your $25.00');
-  const test = reqs.find((x) => x.url === '/api/email/templates/777/test');
-  assert.deepEqual(test.body, { locales: [71, 79], emails: ['me@company.com'] }, 'штатный тест UCC: id записей локалей + адреса');
-  assert.ok(!reqs.some((x) => /60324/.test(x.url) && x.method !== 'GET'), 'письмо человека (60324) не меняется (только чтение для плашки)');
+  const copy = reqs.find((x) => x.url === '/api/email/templates/60324/copy');
+  assert.deepEqual(copy.body, { name: 'retkit.test-sandbox', email_category_id: 2, email_sender_id: 5, microservice_name: 'retention', brand_id: 1, company_id: 3, locales: [{ locale_id: 2 }] }, 'копия — штатным Replicate UCC, бренд/отправитель как у письма');
+  assert.equal(sb.locales.find((l) => l.id === 71).html_body, '<p>$25.00</p>{{embedded.company_address}}', 'в копии письмо с данными, футер — UCC');
+  assert.deepEqual(reqs.find((x) => x.url === '/api/email/templates/777/test').body, { locales: [71, 79], emails: ['me@company.com'] }, 'штатный тест UCC');
+  assert.equal(JSON.stringify(src), srcBefore, 'само письмо не изменилось');
+  assert.ok(!reqs.some((x) => /\/60324(\/locales|\/register|\/status|$)/.test(x.url) && x.method !== 'GET'), 'в письмо 60324 ничего не пишется');
   assert.ok(!reqs.some((x) => /register|status/.test(x.url)), 'Ready не ставится');
-  // Не песочница — отказ без записи.
-  const n = reqs.length;
-  await assert.rejects(S.sendTestViaSandbox({ sandboxId: '888', emails: ['me@company.com'], locales: [{ code: 'en', subject: 's', html: 'h' }] }), /не песочница/);
-  assert.ok(reqs.slice(n).every((x) => x.method === 'GET'), 'в чужое письмо ничего не пишет');
+  // Второй раз — та же копия, без новой Replicate.
+  const copies = reqs.filter((x) => /\/copy$/.test(x.url)).length;
+  await S.sendTestViaSandbox({ mail, emails: ['me@company.com'], locales: locs.slice(0, 1) });
+  assert.equal(reqs.filter((x) => /\/copy$/.test(x.url)).length, copies, 'копия создаётся один раз');
 }
 
 // 11. MoEngage: перенос по ссылке UCC (вкладка UCC не нужна), каждый раз свежее; провал локали виден сразу и повторяется

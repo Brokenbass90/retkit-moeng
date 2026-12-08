@@ -653,7 +653,7 @@
     wrap.append(head, body);
     doc.body.appendChild(wrap);
     const onKey = (e) => { if (e.key === 'Escape') close(); };
-    function close() { wrap.remove(); doc.removeEventListener('keydown', onKey, true); try { root.removeEventListener('resize', fit); } catch {} }
+    function close() { wrap.remove(); doc.removeEventListener('keydown', onKey, true); try { root.removeEventListener('resize', fit); } catch {} try { o.onClose?.(); } catch {} }
     doc.addEventListener('keydown', onKey, true);
 
     const meta = h('div', 'display:flex;flex-direction:column;gap:3px;padding:8px 12px;background:#f8fafc;border-bottom:1px solid #cbd5e1;color:#0f172a;font-size:12px');
@@ -694,20 +694,15 @@
       head.append(btn('С тестовыми данными', () => { state.mode = 'filled'; paint(); }, state.mode === 'filled'));
       head.append(btn('Пустые значения', () => { state.mode = 'empty'; paint(); }, state.mode === 'empty'));
       head.append(btn(state.highlight ? '◉ Подсветка' : '○ Подсветка', () => { state.highlight = !state.highlight; paint(); }, state.highlight));
-      head.append(btn(state.images ? '🖼 Картинки' : '🚫 Картинки', () => { state.images = !state.images; paint(); }, state.images));
-      head.append(btn('Desktop', () => { state.width = 640; paint(); }, state.width === 640));
-      head.append(btn('Mobile', () => { state.width = 375; paint(); }, state.width === 375));
-      head.append(btn('⬇ HTML с данными', () => {
-        // Текущая локаль с теми значениями, что выставлены сейчас (вкладка «Значения», режим пустых).
-        const l = current();
-        const html = renderClean(l.html, { registry, contract, mode: state.mode, sections: state.sections, values: state.values });
-        const name = `${String(o.template || o.title || 'mail').replace(/[^\w.-]+/g, '_')}.${l.code}.${state.mode === 'empty' ? 'empty' : 'test'}.html`;
-        try {
-          const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
-          const a = doc.createElement('a'); a.href = url; a.download = name; doc.body.appendChild(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 3000);
-        } catch (e) { if (root.alert) root.alert(`Не получилось скачать: ${e.message}`); }
-      }));
+      // Компьютер / телефон — один переключатель.
+      const sw = h('div', 'display:inline-flex;padding:2px;border-radius:9px;border:1px solid #2a3647;background:#161e2c');
+      for (const [icon, w, tip] of [['🖥', 640, 'Компьютер (640 px)'], ['📱', 375, 'Телефон (375 px)']]) {
+        const b = h('button', `padding:4px 9px;border-radius:7px;border:0;cursor:pointer;font:14px system-ui,sans-serif;background:${state.width === w ? '#1d4ed8' : 'transparent'}`, icon);
+        b.type = 'button'; b.title = tip;
+        b.onclick = () => { state.width = w; paint(); };
+        sw.append(b);
+      }
+      head.append(sw);
       if (o.onSendTest) {
         head.append(btn('✉ Отправить тест', () => {
           // Все локали — с текущими значениями и режимом; что отправлять, выбирается в окне отправки.
@@ -720,7 +715,6 @@
           });
         }));
       }
-      if (o.onExport) head.append(btn('⬇ Отчёт', () => o.onExport(report())));
       head.append(btn('✕', close));
     }
     function paintSide() {

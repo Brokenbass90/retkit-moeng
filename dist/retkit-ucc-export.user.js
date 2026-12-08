@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.23.0
+// @version      0.24.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -681,7 +681,7 @@
     wrap.append(head, body);
     doc.body.appendChild(wrap);
     const onKey = (e) => { if (e.key === 'Escape') close(); };
-    function close() { wrap.remove(); doc.removeEventListener('keydown', onKey, true); try { root.removeEventListener('resize', fit); } catch {} }
+    function close() { wrap.remove(); doc.removeEventListener('keydown', onKey, true); try { root.removeEventListener('resize', fit); } catch {} try { o.onClose?.(); } catch {} }
     doc.addEventListener('keydown', onKey, true);
 
     const meta = h('div', 'display:flex;flex-direction:column;gap:3px;padding:8px 12px;background:#f8fafc;border-bottom:1px solid #cbd5e1;color:#0f172a;font-size:12px');
@@ -722,20 +722,15 @@
       head.append(btn('С тестовыми данными', () => { state.mode = 'filled'; paint(); }, state.mode === 'filled'));
       head.append(btn('Пустые значения', () => { state.mode = 'empty'; paint(); }, state.mode === 'empty'));
       head.append(btn(state.highlight ? '◉ Подсветка' : '○ Подсветка', () => { state.highlight = !state.highlight; paint(); }, state.highlight));
-      head.append(btn(state.images ? '🖼 Картинки' : '🚫 Картинки', () => { state.images = !state.images; paint(); }, state.images));
-      head.append(btn('Desktop', () => { state.width = 640; paint(); }, state.width === 640));
-      head.append(btn('Mobile', () => { state.width = 375; paint(); }, state.width === 375));
-      head.append(btn('⬇ HTML с данными', () => {
-        // Текущая локаль с теми значениями, что выставлены сейчас (вкладка «Значения», режим пустых).
-        const l = current();
-        const html = renderClean(l.html, { registry, contract, mode: state.mode, sections: state.sections, values: state.values });
-        const name = `${String(o.template || o.title || 'mail').replace(/[^\w.-]+/g, '_')}.${l.code}.${state.mode === 'empty' ? 'empty' : 'test'}.html`;
-        try {
-          const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
-          const a = doc.createElement('a'); a.href = url; a.download = name; doc.body.appendChild(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 3000);
-        } catch (e) { if (root.alert) root.alert(`Не получилось скачать: ${e.message}`); }
-      }));
+      // Компьютер / телефон — один переключатель.
+      const sw = h('div', 'display:inline-flex;padding:2px;border-radius:9px;border:1px solid #2a3647;background:#161e2c');
+      for (const [icon, w, tip] of [['🖥', 640, 'Компьютер (640 px)'], ['📱', 375, 'Телефон (375 px)']]) {
+        const b = h('button', `padding:4px 9px;border-radius:7px;border:0;cursor:pointer;font:14px system-ui,sans-serif;background:${state.width === w ? '#1d4ed8' : 'transparent'}`, icon);
+        b.type = 'button'; b.title = tip;
+        b.onclick = () => { state.width = w; paint(); };
+        sw.append(b);
+      }
+      head.append(sw);
       if (o.onSendTest) {
         head.append(btn('✉ Отправить тест', () => {
           // Все локали — с текущими значениями и режимом; что отправлять, выбирается в окне отправки.
@@ -748,7 +743,6 @@
           });
         }));
       }
-      if (o.onExport) head.append(btn('⬇ Отчёт', () => o.onExport(report())));
       head.append(btn('✕', close));
     }
     function paintSide() {
@@ -1300,7 +1294,7 @@
     };
   }
 
-  const VERSION = '0.23.0';
+  const VERSION = '0.24.0';
   const KEY = { pull: 'retkit.ucc.pull', reply: 'retkit.ucc.reply', push: 'retkit.ucc.push', status: 'retkit.ucc.status' };
   const gm = {
     get: (k, d) => { try { return GM_getValue(k, d); } catch { return d; } },
@@ -2092,19 +2086,69 @@
     // меняется; его кнопка Email Testing по-прежнему шлёт голые плейсхолдеры. INT тесты на почту
     // не отправляет — песочница только в PROD. Футер {{embedded.*}} подставляет UCC.
     const SEND_HOST = 'ucc.iqoption.com';
-    const SANDBOX_KEY = 'retkit.ucc.sandbox';
-    const SANDBOX_PREFIX = 'retkit.test';
+    const SANDBOX_KEY = 'retkit.ucc.sandbox.v2'; // { [brand_id]: id служебной копии в PROD }
+    const SANDBOX_NAME = 'retkit.test-sandbox';
     const TEST_EMAILS_KEY = 'retkit.ucc.test.emails';
     const emailOk = (e) => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]{2,}$/.test(e);
-    async function sandboxInfo(api, id) {
-      const tpl = await api.get(`/api/email/templates/${id}`);
-      if (!String(tpl.name || '').toLowerCase().startsWith(SANDBOX_PREFIX)) throw new Error(`шаблон #${id} «${tpl.name}» — не песочница: имя должно начинаться с «${SANDBOX_PREFIX}» (чтобы не перезаписать настоящее письмо)`);
-      return tpl;
+    const isSandbox = (tpl) => String(tpl?.name || '').toLowerCase().startsWith(SANDBOX_NAME);
+    /**
+     * Служебная копия письма в PROD для отправки тестов (создаётся сама, одна на бренд):
+     * это письмо → «Replicate» UCC (POST …/copy) с именем retkit.test-sandbox.
+     * Человек про неё не думает: в окне только локали и почта.
+     */
+    async function ensureSandbox(api, mail, report) {
+      const map = gm.get(SANDBOX_KEY, {}) || {};
+      // Шаблон PROD, с которого берём бренд, отправителя и категорию: это письмо, если оно в PROD, иначе его тёзка в PROD.
+      let src = null;
+      if (mail.host === SEND_HOST) src = await api.get(`/api/email/templates/${mail.id}`);
+      else {
+        report('Ищу это письмо в PROD…');
+        for (let p = 1; p <= 10 && !src; p += 1) {
+          const list = asList(await api.get(`/api/email/templates?page=${p}&perpage=100&sort_order=descend&sort_by=updated_at`));
+          const hit = list.find((t) => t.name === mail.name);
+          if (hit) src = await api.get(`/api/email/templates/${hit.id}`);
+          if (list.length < 100) break;
+        }
+        if (!src) throw new Error(`письма «${mail.name}» нет в PROD — отправка тестов идёт через PROD (INT на почту не шлёт). Перенесите письмо в PROD или откройте там похожее.`);
+      }
+      if (isSandbox(src)) return src; // открыта сама служебная копия
+      const brand = String(src.brand_id ?? 'x');
+      if (map[brand]) {
+        try { const sb = await api.get(`/api/email/templates/${map[brand]}`); if (isSandbox(sb)) return { sb, src }; } catch {}
+      }
+      // Нет в памяти — может, уже создана раньше (другим браузером): ищем по имени.
+      for (let p = 1; p <= 10; p += 1) {
+        const list = asList(await api.get(`/api/email/templates?page=${p}&perpage=100&sort_order=descend&sort_by=updated_at`));
+        const hit = list.find((t) => isSandbox(t) && String(t.brand_id ?? 'x') === brand);
+        if (hit) { map[brand] = hit.id; gm.set(SANDBOX_KEY, map); return { sb: await api.get(`/api/email/templates/${hit.id}`), src }; }
+        if (list.length < 100) break;
+      }
+      report('Создаю служебную копию для тестов (один раз)…');
+      const created = await api.send('POST', `/api/email/templates/${src.id}/copy`, {
+        name: SANDBOX_NAME, email_category_id: src.email_category_id, email_sender_id: src.email_sender_id,
+        microservice_name: src.microservice_name, brand_id: src.brand_id, ...(src.company_id ? { company_id: src.company_id } : {}),
+        locales: (src.locales || []).map((l) => ({ locale_id: l.locale_id })),
+      });
+      let id = created?.id ?? created?.data?.id ?? created?.template?.id;
+      if (!id) {
+        const list = asList(await api.get('/api/email/templates?page=1&perpage=100&sort_order=descend&sort_by=updated_at'));
+        id = list.find((t) => isSandbox(t) && String(t.brand_id ?? 'x') === brand)?.id;
+      }
+      if (!id) throw new Error('UCC не вернул служебную копию — попробуйте ещё раз');
+      map[brand] = id; gm.set(SANDBOX_KEY, map);
+      return { sb: await api.get(`/api/email/templates/${id}`), src };
     }
-    async function sendTestViaSandbox({ sandboxId, locales, emails, report = () => {} }) {
+    async function sendTestViaSandbox({ mail, locales, emails, report = () => {} }) {
       const api = uccApi(SEND_HOST);
-      const base = `/api/email/templates/${sandboxId}`;
-      let tpl = await sandboxInfo(api, sandboxId);
+      const got = await ensureSandbox(api, mail, report);
+      let tpl = got.sb || got;
+      const src = got.src || null;
+      if (!isSandbox(tpl)) throw new Error('служебная копия не найдена');
+      const base = `/api/email/templates/${tpl.id}`;
+      // Отправитель как у письма (бренд тот же — копия на бренд).
+      if (src && src.email_sender_id && src.email_sender_id !== tpl.email_sender_id) {
+        await api.send('PUT', base, { name: tpl.name, company_id: tpl.company_id, email_sender_id: src.email_sender_id });
+      }
       const codeOf = (l) => String(l.locale?.short_name || '').toLowerCase();
       let have = new Map((tpl.locales || []).map((l) => [codeOf(l), l]));
       const missing = locales.map((l) => l.code).filter((c) => !have.has(c));
@@ -2112,7 +2156,6 @@
         const catalog = await getLocaleCatalog(SEND_HOST);
         const add = missing.filter((c) => catalog[c] != null);
         if (add.length) {
-          report(`Добавляю в песочницу локали: ${add.map((c) => c.toUpperCase()).join(', ')}…`);
           await api.send('POST', `${base}/locales`, add.map((c) => ({ locale_id: catalog[c] })));
           tpl = await api.get(base);
           have = new Map((tpl.locales || []).map((l) => [codeOf(l), l]));
@@ -2123,61 +2166,28 @@
       for (const l of locales) {
         const rec = have.get(l.code);
         if (!rec) { skipped.push(l.code.toUpperCase()); continue; }
-        report(`Кладу ${l.code.toUpperCase()} в песочницу…`);
+        report(`Готовлю ${l.code.toUpperCase()}…`);
         await api.send('PUT', `${base}/locales/${rec.id}`, { subject: l.subject, html_body: l.html });
         ids.push(rec.id);
       }
       if (!ids.length) throw new Error(`нет локалей для отправки${skipped.length ? ` (нет в каталоге UCC: ${skipped.join(', ')})` : ''}`);
-      report(`Отправляю тест (${ids.length} лок.) на ${emails.join(', ')}…`);
+      report('Отправляю…');
       await api.send('POST', `${base}/test`, { locales: ids, emails });
-      return { sent: ids.length, skipped, sandbox: tpl.name };
+      return { sent: ids.length, skipped, sandbox: tpl.id };
     }
+    const SEND_ID = 'retkit-send-test';
+    function closeSendTest() { document.getElementById(SEND_ID)?.remove(); }
     function openSendTest(payload, mail) {
-      document.getElementById('retkit-send-test')?.remove();
+      closeSendTest();
       const C = { bg: '#0f1520', card: '#161e2c', line: '#263246', mute: '#8b97ab', text: '#e8eef8', blue: '#3b6cf6', green: '#16a34a' };
-      const box = el2('div', `position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483646;width:440px;max-height:85vh;overflow:auto;background:${C.bg};color:${C.text};border:1px solid ${C.line};border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,.6);font:13px/1.45 system-ui,-apple-system,sans-serif;padding:16px`);
-      box.id = 'retkit-send-test';
-      const head = el2('div', 'display:flex;align-items:center;gap:8px;margin-bottom:4px');
+      const box = el2('div', `position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483646;width:420px;max-height:85vh;overflow:auto;background:${C.bg};color:${C.text};border:1px solid ${C.line};border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,.6);font:13px/1.45 system-ui,-apple-system,sans-serif;padding:16px`);
+      box.id = SEND_ID;
+      const head = el2('div', 'display:flex;align-items:center;gap:8px');
       head.append(el2('b', 'flex:1;font-size:15px', '✉ Тест с данными'));
-      const x = el2('button', `background:none;border:0;color:${C.mute};font-size:18px;cursor:pointer`, '×'); x.onclick = () => box.remove(); head.append(x);
+      const x = el2('button', `background:none;border:0;color:${C.mute};font-size:18px;cursor:pointer`, '×'); x.onclick = closeSendTest; head.append(x);
       box.append(head);
-      box.append(el2('div', `color:${C.mute};font-size:12px;margin-bottom:10px`, `${mail.name} · ${payload.mode === 'empty' ? 'пустые значения' : 'значения из вкладки «Значения»'}. Письмо в UCC не меняется.`));
-      const label = (t) => el2('div', `color:${C.mute};font-size:11px;text-transform:uppercase;letter-spacing:.04em;margin:10px 0 5px`, t);
-      // Песочница
-      let sandboxId = String(gm.get(SANDBOX_KEY, '') || '');
-      const sbRow = el2('div', '');
-      const paintSandbox = () => {
-        sbRow.textContent = '';
-        if (sandboxId) {
-          const r = el2('div', 'display:flex;gap:8px;align-items:center;font-size:12px');
-          r.append(el2('span', 'flex:1', `Песочница PROD: #${sandboxId}`));
-          const ch = el2('button', `background:none;border:0;color:${C.mute};text-decoration:underline;cursor:pointer;font:12px system-ui,sans-serif`, 'сменить');
-          ch.onclick = () => { sandboxId = ''; paintSandbox(); };
-          r.append(ch);
-          sbRow.append(r);
-          return;
-        }
-        sbRow.append(el2('div', 'font-size:12px;color:#fcd34d;margin-bottom:6px', `Один раз: создайте в PROD UCC пустое письмо с именем «${SANDBOX_PREFIX}-sandbox» (бренд/отправитель — как у ваших писем; Ready не ставить) и вставьте сюда ссылку на него.`));
-        const inp = el2('input', `width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid ${C.line};background:#0a0f18;color:${C.text};font:12px system-ui,sans-serif`);
-        inp.placeholder = 'https://ucc.iqoption.com/email-templates/…/edit';
-        const ok = el2('button', `margin-top:6px;padding:6px 12px;border-radius:8px;border:0;background:${C.blue};color:#fff;font:600 12px system-ui,sans-serif;cursor:pointer`, 'Проверить и запомнить');
-        const msg = el2('div', 'font-size:12px;margin-top:4px');
-        ok.onclick = async () => {
-          const m = String(inp.value).match(/ucc\.iqoption\.com\/email-templates\/(\d+)/) || String(inp.value).trim().match(/^(\d+)$/);
-          if (!m) { msg.style.color = '#fca5a5'; msg.textContent = 'Нужна ссылка на письмо PROD (ucc.iqoption.com/email-templates/…)'; return; }
-          msg.style.color = C.mute; msg.textContent = 'Проверяю…';
-          try {
-            const tpl = await sandboxInfo(uccApi(SEND_HOST), m[1]);
-            if (String(m[1]) === String(mail.id) && mail.host === SEND_HOST) throw new Error('это то же письмо, которое проверяете');
-            sandboxId = String(m[1]); gm.set(SANDBOX_KEY, sandboxId);
-            msg.textContent = `✓ «${tpl.name}»`;
-            paintSandbox(); paintGo();
-          } catch (error) { msg.style.color = '#fca5a5'; msg.textContent = `✕ ${error.message}`; }
-        };
-        sbRow.append(inp, ok, msg);
-      };
-      box.append(label('Куда кладём'), sbRow);
-      // Локали
+      box.append(el2('div', `color:${C.mute};font-size:12px;margin:2px 0 4px`, `${mail.name} · ${payload.mode === 'empty' ? 'пустые значения' : 'значения из вкладки «Значения»'}`));
+      const label = (t) => el2('div', `color:${C.mute};font-size:12px;margin:12px 0 5px`, t);
       box.append(label('Локали'));
       const chosen = new Set([payload.current].filter((c) => payload.locales.some((l) => l.code === c)));
       if (!chosen.size && payload.locales[0]) chosen.add(payload.locales[0].code);
@@ -2196,57 +2206,53 @@
       };
       paintChips();
       box.append(chips);
-      // Получатели
-      box.append(label('Кому (до 10, через запятую)'));
+      box.append(label('Отправить на (до 10 адресов через запятую)'));
       const to = el2('input', `width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid ${C.line};background:#0a0f18;color:${C.text};font:13px system-ui,sans-serif`);
       to.placeholder = 'name@company.com';
       to.value = String(gm.get(TEST_EMAILS_KEY, '') || '');
       box.append(to);
-      // Превью темы
       const subj = el2('div', `margin-top:10px;padding:8px 10px;border-radius:8px;background:${C.card};font-size:12px;white-space:pre-wrap`);
       box.append(subj);
-      if (payload.errors) box.append(el2('div', 'margin-top:8px;color:#fca5a5;font-size:12px', `⚠ В письме ошибок плейсхолдеров: ${payload.errors} — сломанное придёт пустым.`));
-      const go = el2('button', `display:block;width:100%;margin-top:12px;padding:10px;border-radius:10px;border:0;font:700 14px system-ui,sans-serif`, '');
+      if (payload.errors) box.append(el2('div', 'margin-top:8px;color:#fca5a5;font-size:12px', `⚠ Ошибок плейсхолдеров: ${payload.errors} — сломанное придёт пустым.`));
+      const go = el2('button', 'display:block;width:100%;margin-top:12px;padding:10px;border-radius:10px;border:0;color:#fff;font:700 14px system-ui,sans-serif', '');
       const status = el2('div', 'margin-top:8px;font-size:12px;white-space:pre-line');
       box.append(go, status);
-      box.append(el2('div', 'margin-top:8px;color:#64748b;font-size:11px', 'Отправляет сам UCC PROD (та же функция, что Email Testing) из песочницы. Футер подставит UCC.'));
+      box.append(el2('div', 'margin-top:8px;color:#64748b;font-size:11px', 'Это письмо в UCC не меняется: его Email Testing шлёт плейсхолдеры как раньше.'));
       const emails = () => String(to.value).split(',').map((e) => e.trim()).filter(Boolean);
       function paintGo() {
         const list = emails();
         const bad = list.filter((e) => !emailOk(e));
         const cur = payload.locales.find((l) => chosen.has(l.code));
         subj.textContent = cur ? `Subject ${cur.code.toUpperCase()}: ${cur.subject || '(пусто)'}` : 'Выберите локаль';
-        const ready = sandboxId && chosen.size && list.length && list.length <= 10 && !bad.length;
+        const ready = chosen.size && list.length && list.length <= 10 && !bad.length;
         go.disabled = !ready;
         go.style.background = ready ? C.green : '#334155';
-        go.style.color = '#fff';
         go.style.cursor = ready ? 'pointer' : 'not-allowed';
-        go.textContent = !sandboxId ? 'Сначала укажите песочницу' : !chosen.size ? 'Выберите локали' : !list.length ? 'Укажите почту' : list.length > 10 ? 'Не больше 10 адресов' : bad.length ? `Неверный адрес: ${bad[0]}` : `✉ Отправить ${chosen.size} лок. на ${list.length} адр.`;
+        go.textContent = !chosen.size ? 'Выберите локали' : !list.length ? 'Укажите почту' : list.length > 10 ? 'Не больше 10 адресов' : bad.length ? `Неверный адрес: ${bad[0]}` : `Send · ${chosen.size} лок.`;
       }
       to.addEventListener('input', paintGo);
       go.onclick = async () => {
         if (go.disabled) return;
         const list = emails();
         const locs = payload.locales.filter((l) => chosen.has(l.code));
-        if (!W.confirm?.(`Отправить тест с данными?\n\nЛокали: ${locs.map((l) => l.code.toUpperCase()).join(', ')}\nКому: ${list.join(', ')}\n\nЧерез песочницу PROD #${sandboxId}. Письмо «${mail.name}» не меняется.`)) return;
         gm.set(TEST_EMAILS_KEY, list.join(', '));
         go.disabled = true; go.style.background = '#334155';
-        status.style.color = C.mute;
+        status.style.color = C.mute; status.textContent = '';
         try {
-          const r = await sendTestViaSandbox({ sandboxId, locales: locs, emails: list, report: (t) => { go.textContent = t; } });
+          const r = await sendTestViaSandbox({ mail, locales: locs, emails: list, report: (t) => { go.textContent = t; } });
           status.style.color = '#86efac';
-          status.textContent = `✓ Отправлено: ${r.sent} лок. на ${list.join(', ')}${r.skipped.length ? `\nПропущено (нет в каталоге UCC): ${r.skipped.join(', ')}` : ''}`;
+          status.textContent = `✓ Test emails sent: ${r.sent} лок. → ${list.join(', ')}${r.skipped.length ? `\nПропущено: ${r.skipped.join(', ')}` : ''}`;
         } catch (error) {
           status.style.color = '#fca5a5';
           status.textContent = `✕ ${error?.message || error}`;
         }
         paintGo();
       };
-      paintSandbox();
       paintGo();
       document.body.appendChild(box);
+      try { to.focus(); } catch {}
     }
-    try { W.__retkitUccSendTest = { sendTestViaSandbox, openSendTest }; } catch {}
+    try { W.__retkitUccSendTest = { sendTestViaSandbox, openSendTest, ensureSandbox }; } catch {}
 
     async function openQA() {
       const QA = qaModule();
@@ -2264,6 +2270,7 @@
         contracts: gm.get(QA_CONTRACTS, {}) || {},
         onSaveContracts: (changed) => gm.set(QA_CONTRACTS, { ...(gm.get(QA_CONTRACTS, {}) || {}), ...changed }),
         onSendTest: (payload) => openSendTest(payload, mail),
+        onClose: closeSendTest, // закрыли проверку — закрывается и окно отправки
         onExport: (report) => {
           const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
           Object.assign(document.createElement('a'), { href: url, download: `qa-${safe(mail.name, 'mail')}.json` }).click();
