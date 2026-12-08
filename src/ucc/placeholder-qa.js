@@ -207,7 +207,7 @@
     for (const t of tokens) {
       if (t.kind === 'open' || t.kind === 'inv') open.push(t.key);
       else if (t.kind === 'close') { const i = open.lastIndexOf(t.key); if (i >= 0) open.splice(i, 1); }
-      else if (t.kind === 'var' && registry[t.key]?.optional && !open.includes(t.key)) {
+      else if (t.kind === 'var' && registry[t.key]?.optional && !open.includes(t.key) && !(contract && !contract.keys.includes(t.key))) {
         // Текст вокруг, как его увидит человек: без тегов и обрывков атрибутов.
         const clean = (x) => x.replace(/&[a-z#0-9]*$/i, '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&raquo;|&laquo;|&zwnj;/g, ' ').replace(/&amp;/g, '&').replace(/\{\{[^}]*\}\}/g, '').replace(/\s+/g, ' ');
         let before = src.slice(Math.max(0, t.index - 400), t.index);
@@ -303,16 +303,18 @@
     const by = list.map((l) => ({ code: l.code, keys: analyze(l.html, registry).keys }));
     const all = [...new Set(by.flatMap((x) => Object.keys(x.keys)))]
       .sort((a, b) => a.replace(/^[#^\/]/, '').localeCompare(b.replace(/^[#^\/]/, '')) || a.localeCompare(b));
+    // Норма — число, которое у строгого большинства локалей (больше половины). Нет большинства — не судим.
     const mode = (k) => {
       const c = {};
       for (const x of by) { const n = x.keys[k] || 0; c[n] = (c[n] || 0) + 1; }
-      return Number(Object.entries(c).sort((a, b) => b[1] - a[1] || Number(b[0]) - Number(a[0]))[0][0]);
+      const [n, votes] = Object.entries(c).sort((a, b) => b[1] - a[1] || Number(b[0]) - Number(a[0]))[0];
+      return votes * 2 > by.length ? Number(n) : null;
     };
     const rows = all.map((k) => ({ key: k, counts: Object.fromEntries(by.map((x) => [x.code, x.keys[k] || 0])), ref: mode(k) }));
     const diffs = {};
     for (const x of by) {
-      const d = rows.filter((r) => (x.keys[r.key] || 0) !== r.ref).map((r) => ({ key: r.key, have: x.keys[r.key] || 0, ref: r.ref }));
-      if (d.length && by.length > 1) diffs[x.code] = d;
+      const d = rows.filter((r) => r.ref != null && (x.keys[r.key] || 0) !== r.ref).map((r) => ({ key: r.key, have: x.keys[r.key] || 0, ref: r.ref }));
+      if (d.length && by.length > 2) diffs[x.code] = d;
     }
     return { ref: 'большинство', rows, diffs };
   }
@@ -399,9 +401,11 @@
       t.append(h('div', 'font-weight:700;font-size:15px', `🧪 Проверка плейсхолдеров · ${o.title || 'письмо'}`));
       t.append(h('div', `font-size:12px;color:${total ? '#fca5a5' : '#86efac'}`,
         `${locales.length} лок. · ${total ? `ошибок: ${total}` : 'ошибок нет'} · ${diffN ? `отличаются от большинства: ${diffN} лок.` : 'плейсхолдеры во всех локалях совпадают'}${o.env ? ` · ${o.env}` : ''}`));
-      t.append(h('div', `font-size:11px;color:${contract ? '#93c5fd' : '#fcd34d'}`, contract
-        ? `Контракт письма ${contract.name}: ${contract.keys.join(', ')} + embedded.*`
-        : 'Контракта для этого письма нет — проверка по общему словарю. Пришлите список переменных от разработки — добавлю.'));
+      const ct = h('div', `font-size:11px;color:${contract ? '#93c5fd' : '#fcd34d'}`, contract
+        ? `Контракт ${contract.name}: ${contract.keys.length} переменных + embedded.* (наведите — список)`
+        : 'Контракта для этого письма нет — проверка по общему словарю. Нужен список переменных от разработки.');
+      if (contract) ct.title = contract.keys.join('\n');
+      t.append(ct);
       head.append(t);
       head.append(btn('С тестовыми данными', () => { state.mode = 'filled'; paint(); }, state.mode === 'filled'));
       head.append(btn('Пустые значения', () => { state.mode = 'empty'; paint(); }, state.mode === 'empty'));
@@ -507,7 +511,7 @@
       panel.append(h('div', 'color:#8b97ab;font-size:11px;margin-top:6px', 'Значения — только для этой проверки. Попробуйте длинное имя, ноль, пусто — как ляжет вёрстка.'));
     }
     function paintCompare() {
-      panel.append(h('div', 'color:#8b97ab;margin-bottom:6px', 'Сколько раз плейсхолдер встречается в каждой локали. Жёлтое — не как у большинства локалей. Красный ключ — нет в словаре.'));
+      panel.append(h('div', 'color:#8b97ab;margin-bottom:6px', 'Сколько раз плейсхолдер встречается в каждой локали. Жёлтое — не как у большинства локалей (если большинство есть: с 3 локалей). Красный ключ — нет в словаре.'));
       const box = h('div', 'overflow:auto');
       const tbl = h('table', 'border-collapse:collapse;font:11px ui-monospace,Menlo,monospace');
       const hr = h('tr', '');
@@ -519,7 +523,8 @@
         tr.append(h('td', `padding:3px 6px;white-space:nowrap;position:sticky;left:0;background:#0b111b;color:${registry[row.key.replace(/^[#^\/]/, '')] ? '#e8eef8' : '#fca5a5'}`, row.key));
         for (const x of locales) {
           const n = row.counts[x.code];
-          tr.append(h('td', `padding:3px 5px;text-align:center;color:${n === row.ref ? '#86efac' : '#fcd34d'};font-weight:${n === row.ref ? 400 : 700}`, String(n)));
+          const okN = row.ref == null ? null : n === row.ref;
+          tr.append(h('td', `padding:3px 5px;text-align:center;color:${okN == null ? '#cbd5e1' : okN ? '#86efac' : '#fcd34d'};font-weight:${okN === false ? 700 : 400}`, String(n)));
         }
         tbl.append(tr);
       }

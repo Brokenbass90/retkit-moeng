@@ -31,8 +31,9 @@ assert.match(Q.render(ok, { values: { level_name: 'Platinum' } }), /Welcome to P
 assert.match(Q.render('<p>x {{levl_name}} y</p>'), /#fee2e2[^>]*>\{\{levl_name\}\}<\/span>/);
 
 // Сравнение локалей.
-const cmp = Q.compareLocales([{ code: 'en', html: ok }, { code: 'ar', html: ok.replace('{{level_number}}', '') }]);
-assert.ok(cmp.diffs.ar || cmp.diffs.en, 'расхождение между локалями найдено');
+const cmp = Q.compareLocales([{ code: 'en', html: ok }, { code: 'es', html: ok }, { code: 'ar', html: ok.replace('{{level_number}}', '') }]);
+assert.deepEqual(JSON.parse(JSON.stringify(cmp.diffs.ar)), [{ key: 'level_number', have: 0, ref: 1 }], 'AR потерял плейсхолдер');
+assert.deepEqual(Object.keys(Q.compareLocales([{ code: 'en', html: ok }, { code: 'ar', html: '' }]).diffs), [], 'две локали — большинства нет, не судим');
 
 // Баги из ревью 08.12 (тред с разработкой): контракт письма, устаревший ключ, регистр, необязательный ключ вне секции.
 {
