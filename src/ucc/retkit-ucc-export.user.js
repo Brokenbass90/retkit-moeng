@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.18.0
+// @version      0.19.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -1013,6 +1013,7 @@
       try { mail = await collect(templateId(), pageKind()); } catch (error) { W.alert?.(`RetKit: не прочитал письмо — ${error.message}`); return; }
       QA.openInspector({
         title: `${mail.name}${pageKind() === 'preset' ? ' (пресет)' : ''}`,
+        template: mail.name, // по имени шаблона берётся контракт письма (какие переменные передаёт сервис)
         env: `UCC ${envName(location.host)}`,
         locales: mail.locales.map((l) => ({ code: String(l.code).toLowerCase(), subject: l.subject, html: l.html })),
         registry: gm.get(QA_REGISTRY, {}) || {},
@@ -1077,7 +1078,7 @@
       // Студия сама рисует кнопку «Перенести в UCC» (нижняя панель «Кода») и зовёт этот мост.
       try {
         W.__retkitUccBridge = {
-          version: '0.18.0',
+          version: '0.19.0',
           openFromStudio: () => openTransfer(studioSource()),
           openMoFromStudio: () => {
             const src = studioSource();
@@ -1171,7 +1172,7 @@
     try { document.addEventListener('visibilitychange', moBeat); } catch {}
     try { W.addEventListener('pagehide', () => gm.del(MO_PREFIX + TAB)); } catch {}
     W.__RetKitUccLink = {
-      version: '0.18.0',
+      version: '0.19.0',
       /** Письма, открытые сейчас во вкладках UCC: [{ id, name, microservice, locales, host }]. */
       tabs,
       /** Совместимость: первое открытое письмо. */
@@ -1268,7 +1269,7 @@
           for (const m of data.messages || []) {
             after = Math.max(after, m.id); saveAfter(after);
             if (m.from !== 'claude') continue;
-            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.18.0' }).catch(() => {}); continue; }
+            if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: '0.19.0' }).catch(() => {}); continue; }
             await handle(m);
           }
         } catch {
@@ -1290,7 +1291,7 @@
         setTimeout(wait, 1000);
       }
     } catch {}
-    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.18.0' }).catch(() => {});
+    mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: '0.19.0' }).catch(() => {});
     loop();
   }
 

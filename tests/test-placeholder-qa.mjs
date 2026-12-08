@@ -32,8 +32,25 @@ assert.match(Q.render('<p>x {{levl_name}} y</p>'), /#fee2e2[^>]*>\{\{levl_name\}
 
 // Сравнение локалей.
 const cmp = Q.compareLocales([{ code: 'en', html: ok }, { code: 'ar', html: ok.replace('{{level_number}}', '') }]);
-assert.equal(cmp.ref, 'en');
-assert.deepEqual(JSON.parse(JSON.stringify(cmp.diffs.ar)), [{ key: 'level_number', have: 0, ref: 1 }]);
+assert.ok(cmp.diffs.ar || cmp.diffs.en, 'расхождение между локалями найдено');
+
+// Баги из ревью 08.12 (тред с разработкой): контракт письма, устаревший ключ, регистр, необязательный ключ вне секции.
+{
+  const welcome = Q.analyze('<div class="preheader">You\'re now {{Level_Name}. </div><p>Level {{Level_Number}}{{#level_name}} — you\'re now {{level_name}}{{/level_name}}.</p>', Q.DEFAULT_REGISTRY, { contract: Q.contractFor('loyalty-program.welcome.email') });
+  const w = welcome.issues.map((i) => `${i.type}:${i.raw}`);
+  assert.ok(w.includes('braces:{{Level_Name}') && w.includes('case:{{Level_Number}}'), w.join(' | '));
+  const levelUp = Q.analyze('<p>Gift boxes received: {{boxes_count}}</p>', Q.DEFAULT_REGISTRY, { contract: Q.contractFor('loyalty-program.gift-box-level-up.email') });
+  assert.equal(levelUp.issues[0].type, 'deprecated');
+  assert.equal(levelUp.issues[0].fix, '{{level_gift_boxes_quantity}}');
+  const credited = Q.analyze('<p>As a {{level_name}} trader you get {{cashback_rate_percent}}%</p>', Q.DEFAULT_REGISTRY, { contract: Q.contractFor('cashback.cashback-credited.email') });
+  assert.ok(credited.issues.some((i) => i.type === 'contract' && i.raw === '{{level_name}}'), 'level_name не передаётся в cashback-credited');
+  const monthly = Q.analyze('<p>based on your <b>{{level_name}}</b> status.</p>', Q.DEFAULT_REGISTRY, { contract: Q.contractFor('loyalty-program.gift-box-monthly') });
+  assert.match(monthly.issues[0].message, /получится «based on your status\.»/);
+  assert.equal(monthly.issues[0].level, 'warn', 'пустой level_name — предупреждение, не ошибка');
+  // Без контракта — общий словарь; эталона-локали нет: «норма» — большинство локалей.
+  const cmp3 = Q.compareLocales([{ code: 'en', html: '{{level_name}}' }, { code: 'ar', html: '{{level_name}}{{level_name}}' }, { code: 'es', html: '{{level_name}}{{level_name}}' }]);
+  assert.deepEqual(Object.keys(cmp3.diffs), ['en'], 'сломанный EN не становится эталоном');
+}
 
 // Userscript: модуль вставлен сборкой, пункт меню есть.
 const dist = fs.readFileSync(new URL('../dist/retkit-ucc-export.user.js', import.meta.url), 'utf8');
