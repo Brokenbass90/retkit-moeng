@@ -391,6 +391,21 @@ assert.ok(partial.lines.some((l) => l.includes('pt_PT') && l.includes('did not k
   await all.onclick();
   assert.equal(db.locales.find((l) => l.locale.short_name === 'en').html_body, '<p>EN2</p>');
   assert.match(alerts.at(-1), /Сохранено: 1/);
+
+  // 0.22: перед перезаписью — резервная копия; «↶ Откатить последнюю заливку» возвращает как было.
+  const key = 'retkit.ucc.backup.ucc.int.iqoption.com|preset|121';
+  assert.ok(Array.isArray(store[key]) && store[key].length >= 2, 'копии перед каждой перезаписью');
+  assert.ok(store[key].length <= 3, 'хранится не больше 3 копий');
+  assert.equal(store[key][0].locales[0].html, '<p>EN</p>', 'последняя копия — то, что было до заливки EN2');
+  assert.ok(store[key].some((b) => b.locales.some((l) => l.code === 'pt' && l.html === '<p>PT</p>')), 'копия до «PT fixed»');
+  const last = p.sandbox.__retkitUccBackup.last();
+  assert.equal(last.locales[0].subject, 'Hold');
+  await p.sandbox.__retkitUccBackup.rollback();
+  const en = db.locales.find((l) => l.locale.short_name === 'en');
+  assert.equal(en.html_body, '<p>EN</p>', 'откат вернул код');
+  assert.equal(en.subject, 'Hold', 'и тему');
+  assert.ok(!store[key].some((b) => b.ts === last.ts), 'использованная копия убрана');
+  assert.ok(!store[key].some((b) => /^копия от /.test(b.from)), 'копия самого отката не копится');
 }
 
 // 11. MoEngage: перенос по ссылке UCC (вкладка UCC не нужна), каждый раз свежее; провал локали виден сразу и повторяется

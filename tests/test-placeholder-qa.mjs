@@ -192,4 +192,20 @@ assert.match(ucc, /onSaveContracts: \(changed\) => gm\.set\(QA_CONTRACTS/, 'св
   assert.match(us, /event\.origin !== AI\.origin \|\| event\.source !== AI\.win/, 'команды принимаются только от своего окна связи');
   assert.match(us, /🤖 Подключить AI/);
 }
+// Ссылки и картинки; чистый HTML для отправки.
+{
+  assert.equal(Q.linkChecks('<a href="#" target="_blank"> <img src="https://cdn/h.png" alt=""> </a>').length, 0, 'href="#" вокруг картинки — не ошибка');
+  const L = Q.linkChecks('<a href="">a</a><a href="#">b</a><a href="javascript:x()">c</a><a href="http://x.com">d</a><a href="/promo">e</a><a href="https://x.com/a b">f</a><a href="{{embedded.unsubscribe_link}}">ok</a><a href="mailto:a@b.c">ok</a><a name="top">ok</a><img src="https://cdn/x.png" alt=""><img src="http://cdn/y.png" alt="y"><img src="img/z.png" alt="z"><img src="https://cdn/w.png"><img alt="n">');
+  const got = L.map((i) => `${i.type}:${i.level}`);
+  assert.deepEqual(JSON.parse(JSON.stringify(got)), ['link:error', 'link:error', 'link:error', 'link:warn', 'link:error', 'link:error', 'image:warn', 'image:error', 'image:error', 'image:info'], got.join(' '));
+  assert.equal(L[3].fix, 'https://x.com');
+  assert.match(L[L.length - 1].message, /без alt: 1/);
+  assert.equal(L.every((i) => i.cat === 'links'), true);
+  const rep2 = Q.check({ template: 'cashback.cashback-reminder.email', locales: [{ code: 'en', html: '<a href="#">x</a> {{cashback_amount}}', subject: 'S' }] });
+  assert.equal(rep2.summary.linkErrors, 1);
+  assert.equal(rep2.checked.links, true);
+  const clean = Q.renderClean('<p>{{#level_name}}Hi {{level_name}}, {{/level_name}}{{promo_code}} {{cashback_amount}} {{levl_name}}</p>', { contract: Q.contractFor('cashback.cashback-credited'), values: { promo_code: 'SALE10' } });
+  assert.equal(clean, '<p>SALE10 $25.00 </p>', 'чистый HTML: без меток; вне контракта — пусто; сломанный — пусто');
+  assert.doesNotMatch(Q.renderClean('<p>{{level_name}}</p>'), /<span/);
+}
 console.log('✓ placeholder QA: поломки, регистр, опечатки, секции, подстановка, пустые значения, сравнение локалей');

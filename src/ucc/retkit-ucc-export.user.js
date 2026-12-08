@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.21.0
+// @version      0.22.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -309,7 +309,7 @@
     };
   }
 
-  const VERSION = '0.21.0';
+  const VERSION = '0.22.0';
   const KEY = { pull: 'retkit.ucc.pull', reply: 'retkit.ucc.reply', push: 'retkit.ucc.push', status: 'retkit.ucc.status' };
   const gm = {
     get: (k, d) => { try { return GM_getValue(k, d); } catch { return d; } },
@@ -448,10 +448,12 @@
         fromText: `${mine.name || `id ${templateId()}`}${mine.microservice ? ` · ${mine.microservice}` : ''} · ${mine.locales || '?'} лок.`,
         name: mine.name, microservice: mine.microservice,
         toHost: otherHost(location.host), anyEnv: false,
+        isHere: true, // источник — это письмо: из диалога можно открыть проверку
         collect: () => collect(templateId(), kind),
         from: (src) => ({ host: location.host, label: envName(location.host), id: src.id, name: src.name, microservice: src.microservice }),
       };
     }
+    const CATS_ERR = (byCat) => Object.values(byCat || {}).some((list) => list.some((i) => i.level === 'error'));
     function openTransfer(source = uccSource()) {
       document.getElementById(MENU_ID)?.remove();
       let toHost = source.toHost;
@@ -575,8 +577,27 @@
           group('Без изменений', same, '#273449', '#94a3b8');
           group(`Есть только в ${envName(target.host)} — не трогаем`, onlyTarget, 'transparent', '#64748b');
           if (!src.locales.some((l) => l.subject)) result.append(el2('div', `margin-top:8px;color:${C.mute};font-size:12px`, 'Subject в источнике нет — в UCC останется прежний.'));
+          // Проверка источника перед заливкой: те же правила, что «🧪 Проверить плейсхолдеры».
+          let qaErrors = 0;
+          try {
+            const QA = qaModule();
+            if (QA) {
+              const rep = QA.check({ template: src.name, locales: src.locales.map((l) => ({ code: l.code.toLowerCase(), subject: l.subject || '', html: l.html })), registry: gm.get(QA_REGISTRY, {}) || {}, contracts: gm.get(QA_CONTRACTS, {}) || {} });
+              const sm = rep.summary;
+              qaErrors = sm.syntaxErrors + (sm.contractErrors || 0) + sm.contentErrors + sm.linkErrors;
+              const bad = rep.locales.filter((l) => CATS_ERR(l.issues)).map((l) => l.code.toUpperCase());
+              const qaRow = el2('div', `margin-top:10px;padding:8px 10px;border-radius:9px;font-size:12px;background:${qaErrors ? '#2a1215' : '#0f2a1a'};border:1px solid ${qaErrors ? '#7f1d1d' : '#14532d'};color:${qaErrors ? '#fca5a5' : '#86efac'}`,
+                qaErrors ? `🧪 В источнике ошибок: ${qaErrors} (${bad.join(', ')})${sm.contractErrors == null ? ' · контракт не проверен' : ''}` : `🧪 Проверка источника: ошибок нет${sm.contractErrors == null ? ' (контракт не проверен)' : ''}${sm.warnings ? ` · предупреждений ${sm.warnings}` : ''}`);
+              if (qaErrors && source.isHere) {
+                const look = el2('button', 'margin-left:8px;padding:2px 8px;border-radius:6px;border:1px solid #7f1d1d;background:transparent;color:#fecaca;cursor:pointer;font:600 11px system-ui,sans-serif', 'Посмотреть');
+                look.onclick = () => { box.remove(); openQA(); };
+                qaRow.append(look);
+              }
+              result.append(qaRow);
+            }
+          } catch {}
           const n = changed.length + create.length;
-          setGo('ready', n ? `⚡ Залить в ${wordOf(target.kind)} ${envName(target.host)} · ${n} лок.` : `↻ Залить ещё раз (изменений нет)`);
+          setGo('ready', `${qaErrors ? '⚠ ' : ''}${n ? `⚡ Залить в ${wordOf(target.kind)} ${envName(target.host)} · ${n} лок.` : `↻ Залить ещё раз (изменений нет)`}`);
           alt.style.display = 'inline';
           alt.textContent = `или открыть ${wordOf(target.kind)} ${envName(target.host)} и вставлять по локали →`;
           alt.onclick = () => {
@@ -844,6 +865,8 @@
         (unknown.length ? `• нет в каталоге UCC — пропущу (${unknown.length}): ${up(unknown)}\n` : '') +
         `\n«Set as Ready» не нажимаю. Залить?`;
       if (!ask(plan)) return null;
+      // Резервная копия того, что перезапишется: «↶ Откатить последнюю заливку» в меню этого письма.
+      if (changed.length) saveBackup(target, tpl, changed.map((c) => have.get(c)).map((rec) => ({ code: codeOf(rec), subject: rec.subject || '', html: rec.html_body || '' })), fromName);
       if (creatable.length) {
         report(`Создаю локали: ${up(creatable)}…`);
         await api.send('POST', `${base}/locales`, creatable.map((c) => ({ locale_id: catalog[c] })));
@@ -874,6 +897,43 @@
       gm.set('retkit.ucc.updated', { ts: now(), host: target.host, kind: target.kind, id: String(target.id), from: fromName });
       return res;
     }
+    // ─── Резервные копии перед перезаписью ───────────────────────────────────
+    // По 3 последних на письмо, не больше 40 писем (старые удаляются). Хранятся в Tampermonkey.
+    const BACKUP_PREFIX = 'retkit.ucc.backup.';
+    const backupKey = (t) => `${BACKUP_PREFIX}${t.host}|${t.kind || 'email'}|${t.id}`;
+    function saveBackup(target, tpl, locales, fromName) {
+      try {
+        const key = backupKey(target);
+        const list = gm.get(key, []) || [];
+        list.unshift({ ts: now(), name: tpl.name, from: fromName || '', locales });
+        gm.set(key, list.slice(0, 3));
+        const all = gm.keys().filter((k) => k.startsWith(BACKUP_PREFIX)).map((k) => [k, (gm.get(k, []) || [])[0]?.ts || 0]).sort((a, b) => b[1] - a[1]);
+        for (const [k] of all.slice(40)) gm.del(k);
+      } catch {}
+    }
+    function lastBackup() {
+      const id = templateId();
+      if (!id) return null;
+      return (gm.get(backupKey({ host: location.host, kind: pageKind(), id }), []) || [])[0] || null;
+    }
+    async function rollback() {
+      const b = lastBackup();
+      if (!b) return;
+      const target = { host: location.host, kind: pageKind(), id: templateId() };
+      const when = new Date(b.ts).toLocaleString();
+      const r = await pushToUcc(target, b.locales, {
+        fromName: `копия от ${when}`,
+        ask: (plan) => W.confirm?.(`↶ Откат к копии от ${when} (до заливки${b.from ? ` из «${b.from}»` : ''}).\n\n${plan}`),
+      });
+      if (!r) return;
+      const key = backupKey(target);
+      const list = gm.get(key, []) || [];
+      // Сама откатная заливка сохранила свою копию первой — убираем её и использованную.
+      gm.set(key, list.filter((x) => x.ts !== b.ts && !(x.from || '').startsWith('копия от ')));
+      W.alert?.(`${pushSummary(r)}\n\nСтраница обновится, чтобы показать откат.`);
+      try { W.location.reload(); } catch {}
+    }
+    try { W.__retkitUccBackup = { last: lastBackup, rollback }; } catch {}
     function pushSummary(r) {
       return `✓ Сохранено: ${r.ok.length}${r.failed.length ? `\n✕ Ошибки: ${r.failed.join('; ')}` : ''}${r.skipped.length ? `\nПропущено (нет в каталоге UCC): ${r.skipped.map((c) => c.toUpperCase()).join(', ')}` : ''}${r.warn.length ? `\n⚠ После сохранения код отличается: ${r.warn.join(', ')} — проверьте в UCC` : ''}`;
     }
@@ -994,6 +1054,8 @@
       menu.append(itemButton('🧪 Проверить плейсхолдеры', 'все локали: ошибки красным, письмо с тестовыми данными', () => { menu.remove(); openQA(); }));
       menu.append(itemButton(aiOnline() ? '🤖 AI на связи — окно связи' : '🤖 Подключить AI (Claude / Codex)', 'агент читает письма UCC и проверяет плейсхолдеры; ничего не меняет', () => { menu.remove(); if (aiOnline()) { try { AI.win.focus(); } catch {} } else openAiLink(); }));
       const to = envName(otherHost(location.host));
+      const bk = lastBackup();
+      if (bk) menu.append(itemButton('↶ Откатить последнюю заливку', `вернуть ${bk.locales.length} лок. как было ${new Date(bk.ts).toLocaleString()}${bk.from ? ` (до «${bk.from}»)` : ''}`, () => { menu.remove(); rollback(); }));
       menu.append(itemButton(`⇄ Перенести в UCC ${to}`, `в то же письмо в ${to}: код + Subject по локалям`, () => openTransfer()));
 
       section(menu, '→ MoEngage');

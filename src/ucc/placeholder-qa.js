@@ -75,10 +75,56 @@
   const CAT = {
     braces: 'syntax', case: 'syntax', typo: 'syntax', unknown: 'syntax', section: 'syntax', spaces: 'syntax', unverified: 'syntax',
     deprecated: 'contract', contract: 'contract', missing: 'contract',
-    empty: 'content', subject: 'content',
+    empty: 'content', subject: 'content', link: 'links', image: 'links',
     optional: 'sim',
   };
-  const CAT_TITLE = { syntax: 'Синтаксис', contract: 'Контракт письма', content: 'Содержимое локали', sim: 'Симуляция: если значение пустое (не ошибка)' };
+  const CAT_TITLE = { syntax: 'Синтаксис', contract: 'Контракт письма', content: 'Содержимое локали', links: 'Ссылки и картинки', sim: 'Симуляция: если значение пустое (не ошибка)' };
+  const CATS = ['syntax', 'contract', 'content', 'links', 'sim'];
+
+  /**
+   * Ссылки и картинки одной локали: пустой/«#» href, javascript:, http вместо https,
+   * пробелы в адресе, относительные адреса; картинки без src, по http, без alt.
+   * Плейсхолдер в адресе ({{embedded.unsubscribe_link}}) — это нормально.
+   */
+  function linkChecks(html) {
+    const src = String(html || '');
+    const scan = blankNonContent(src);
+    const out = [];
+    const add = (level, type, index, raw, message, fix = null) => out.push({ level, type, cat: 'links', message, line: lineAt(src, index), raw, snippet: snippetAt(src, index, raw.length), fix, index });
+    const attr = (tag, name) => { const m = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')); return m ? (m[1] ?? m[2] ?? m[3] ?? '') : null; };
+    const isTpl = (u) => /^\s*\{\{/.test(u);
+    for (const m of scan.matchAll(/<a\b[^>]*>/gi)) {
+      const tag = src.slice(m.index, m.index + m[0].length);
+      const href = attr(tag, 'href');
+      if (href == null) continue; // якорь без href — не ссылка
+      const h = href.trim();
+      if (!h || h === '#') {
+        // Обёртка вокруг одной картинки (<a href="#"><img></a>) — частый приём вёрстки, не кнопка: пропускаем.
+        const close = scan.indexOf('</a>', m.index);
+        const inner = close > 0 ? src.slice(m.index + m[0].length, close) : '';
+        const text = inner.replace(/<[^>]*>/g, '').replace(/&nbsp;|&zwnj;|\s/g, '');
+        if (text) add('error', 'link', m.index, tag, `Пустая ссылка (href ${h ? '«#»' : 'пустой'}) на «${text.slice(0, 40)}» — кнопка никуда не ведёт.`);
+      }
+      else if (/^javascript:/i.test(h)) add('error', 'link', m.index, tag, 'Ссылка javascript: — почтовые клиенты её вырежут.');
+      else if (isTpl(h) || /^(mailto|tel):/i.test(h)) { /* плейсхолдер или почта/телефон — ок */ }
+      else if (/^http:\/\//i.test(h)) add('warn', 'link', m.index, tag, `Ссылка по http: ${h.slice(0, 80)} — нужен https.`, h.replace(/^http:/i, 'https:'));
+      else if (!/^https:\/\//i.test(h)) add('error', 'link', m.index, tag, `Относительная или битая ссылка: «${h.slice(0, 80)}» — в письме не откроется.`);
+      if (h && /\s/.test(h.replace(/\{\{[^}]*\}\}/g, ''))) add('error', 'link', m.index, tag, `Пробел в адресе ссылки: «${h.slice(0, 80)}».`, h.replace(/\s+/g, ''));
+    }
+    const noAlt = [];
+    for (const m of scan.matchAll(/<img\b[^>]*>/gi)) {
+      const tag = src.slice(m.index, m.index + m[0].length);
+      const s = (attr(tag, 'src') || '').trim();
+      if (!s) add('error', 'image', m.index, tag, 'Картинка без src — будет пустое место или «битая» иконка.');
+      else if (isTpl(s) || /^data:/i.test(s)) { /* ок */ }
+      else if (/^http:\/\//i.test(s)) add('warn', 'image', m.index, tag, `Картинка по http — Gmail и Apple Mail могут не показать: ${s.slice(0, 80)}`, s.replace(/^http:/i, 'https:'));
+      else if (!/^https:\/\//i.test(s)) add('error', 'image', m.index, tag, `Относительный адрес картинки «${s.slice(0, 80)}» — в письме не загрузится.`);
+      if (attr(tag, 'alt') == null) noAlt.push(m.index);
+    }
+    // Без alt — одной строкой на локаль и как справка: в наших шаблонах это норма вёрстки, не ошибка.
+    if (noAlt.length) out.push({ level: 'info', type: 'image', cat: 'links', message: `Картинок без alt: ${noAlt.length} — при выключенных картинках на их месте будет пусто.`, line: lineAt(src, noAlt[0]), raw: '', snippet: '', fix: null, index: noAlt[0] });
+    return out;
+  }
 
   // Верифицирован: встроенный ключ (сверен с разработкой) или отмечен «✓ сверено» в окне.
   // Добавленный вручную или импортом без отметки — не верифицирован: жёлтым.
@@ -396,6 +442,7 @@
     for (const l of list) {
       const iss = out[l.code];
       if (!String(l.html || '').trim()) iss.push(mk('error', 'empty', 'HTML', 'Локаль пустая — пользователь с этим языком получит пустое письмо (или его не отправят).'));
+      else iss.push(...linkChecks(l.html));
       const s = String(l.subject == null ? '' : l.subject);
       if (!s.trim()) iss.push(mk('error', 'subject', 'Subject', 'Пустой Subject.'));
       else {
@@ -478,17 +525,18 @@
     const all = [...results.values()].flatMap((r) => r.issues);
     const count = (cat, level) => all.filter((i) => i.cat === cat && (!level || i.level === level)).length;
     const strip = ({ index, ...x }) => x;
-    const byCat = (list) => Object.fromEntries(['syntax', 'contract', 'content', 'sim'].map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
+    const byCat = (list) => Object.fromEntries(CATS.map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
     const warnings = all.filter((i) => i.level === 'warn').length + Object.keys(cmp.diffs).length;
     return {
       title: o.title || o.template || null, template: o.template || null, env: o.env || null, at: new Date().toISOString(),
       // Что реально проверялось: без контракта «контракт» не проверен, а не «ок».
-      checked: { syntax: true, contract: contract ? contract.name : false, content: true, simulation: true },
+      checked: { syntax: true, contract: contract ? contract.name : false, content: true, links: true, simulation: true },
       contractKeys: contract ? contract.keys : null,
       summary: {
         syntaxErrors: count('syntax', 'error'),
         contractErrors: contract ? count('contract', 'error') : null,
         contentErrors: count('content', 'error'),
+        linkErrors: count('links', 'error'),
         warnings,
         simulation: count('sim'),
       },
@@ -500,6 +548,20 @@
         };
       }),
     };
+  }
+
+  /**
+   * Чистый HTML с подставленными значениями — как письмо придёт пользователю:
+   * без подсветки и меток; ключи вне контракта и неизвестные без значения — пусто.
+   * Для отправки теста и «⬇ HTML с данными». Оригинал в UCC не меняется.
+   */
+  function renderClean(html, opts = {}) {
+    const out = render(html, { ...opts, highlight: false });
+    return out.replace(/<span style="[^"]*" title="([^"]*)">([\s\S]*?)<\/span>/g, (m, title, inner) => {
+      if (/неизвестный плейсхолдер, значение вписано|не верифицирован/.test(title)) return inner.replace(/^∅$/, '');
+      if (/не передаётся в это письмо/.test(title)) return '';
+      return /^\{\{/.test(inner) || /Ошибка/.test(title) ? '' : inner;
+    });
   }
 
   /** Как письмо прочитается: видимый текст после подстановки (для агента). */
@@ -607,6 +669,7 @@
       pill('Синтаксис', catCount('syntax', 'error'));
       pill('Контракт', catCount('contract', 'error'), !contract);
       pill('Локали и Subject', catCount('content', 'error'));
+      pill('Ссылки и картинки', catCount('links', 'error'));
       const warns = [...results.keys()].reduce((s, c) => s + warnsOf(c), 0);
       row.append(h('span', `color:${warns ? '#fcd34d' : '#8b97ab'}`, `Предупреждения: ${warns}`));
       row.append(h('span', 'color:#8b97ab', `Симуляция пустых: ${catCount('sim')}`));
@@ -624,6 +687,17 @@
       head.append(btn(state.images ? '🖼 Картинки' : '🚫 Картинки', () => { state.images = !state.images; paint(); }, state.images));
       head.append(btn('Desktop', () => { state.width = 640; paint(); }, state.width === 640));
       head.append(btn('Mobile', () => { state.width = 375; paint(); }, state.width === 375));
+      head.append(btn('⬇ HTML с данными', () => {
+        // Текущая локаль с теми значениями, что выставлены сейчас (вкладка «Значения», режим пустых).
+        const l = current();
+        const html = renderClean(l.html, { registry, contract, mode: state.mode, sections: state.sections, values: state.values });
+        const name = `${String(o.template || o.title || 'mail').replace(/[^\w.-]+/g, '_')}.${l.code}.${state.mode === 'empty' ? 'empty' : 'test'}.html`;
+        try {
+          const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+          const a = doc.createElement('a'); a.href = url; a.download = name; doc.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+        } catch (e) { if (root.alert) root.alert(`Не получилось скачать: ${e.message}`); }
+      }));
       if (o.onExport) head.append(btn('⬇ Отчёт', () => o.onExport(report())));
       head.append(btn('✕', close));
     }
@@ -699,7 +773,7 @@
         panel.append(h('div', 'color:#86efac;font-weight:600', `✓ ${l.code.toUpperCase()}: ошибок и предупреждений нет`));
         if (!contract) panel.append(h('div', 'color:#fcd34d;font-size:12px;margin-top:2px', 'Контракт не проверен — для этого письма нет списка переменных.'));
       }
-      for (const cat of ['syntax', 'contract', 'content', 'sim']) {
+      for (const cat of CATS) {
         const list = r.issues.filter((i) => i.cat === cat);
         if (!list.length) continue;
         panel.append(h('div', 'margin:10px 0 5px;color:#8b97ab;font-size:11px;text-transform:uppercase;letter-spacing:.03em', `${CAT_TITLE[cat]} · ${list.length}`));
@@ -869,15 +943,16 @@
     }
     function report() {
       const strip = ({ index, ...x }) => x;
-      const byCat = (list) => Object.fromEntries(['syntax', 'contract', 'content', 'sim'].map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
+      const byCat = (list) => Object.fromEntries(CATS.map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
       return {
         title: o.title, template: o.template || null, env: o.env, at: new Date().toISOString(),
         // Что реально проверялось: без контракта «контракт» не проверен, а не «ок».
-        checked: { syntax: true, contract: contract ? contract.name : false, content: true, simulation: true },
+        checked: { syntax: true, contract: contract ? contract.name : false, content: true, links: true, simulation: true },
         summary: {
           syntaxErrors: catCount('syntax', 'error'),
           contractErrors: contract ? catCount('contract', 'error') : null,
           contentErrors: catCount('content', 'error'),
+          linkErrors: catCount('links', 'error'),
           warnings: [...results.keys()].reduce((s, c) => s + warnsOf(c), 0),
           simulation: catCount('sim'),
         },
@@ -889,5 +964,5 @@
     return { close, report, results };
   }
 
-  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, isVerified, contractFor, analyze, check, previewText, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
+  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, CATS, linkChecks, isVerified, contractFor, analyze, check, previewText, renderClean, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
 })(typeof window !== 'undefined' ? window : globalThis);

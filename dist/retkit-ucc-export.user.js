@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.21.0
+// @version      0.22.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -103,10 +103,56 @@
   const CAT = {
     braces: 'syntax', case: 'syntax', typo: 'syntax', unknown: 'syntax', section: 'syntax', spaces: 'syntax', unverified: 'syntax',
     deprecated: 'contract', contract: 'contract', missing: 'contract',
-    empty: 'content', subject: 'content',
+    empty: 'content', subject: 'content', link: 'links', image: 'links',
     optional: 'sim',
   };
-  const CAT_TITLE = { syntax: 'Синтаксис', contract: 'Контракт письма', content: 'Содержимое локали', sim: 'Симуляция: если значение пустое (не ошибка)' };
+  const CAT_TITLE = { syntax: 'Синтаксис', contract: 'Контракт письма', content: 'Содержимое локали', links: 'Ссылки и картинки', sim: 'Симуляция: если значение пустое (не ошибка)' };
+  const CATS = ['syntax', 'contract', 'content', 'links', 'sim'];
+
+  /**
+   * Ссылки и картинки одной локали: пустой/«#» href, javascript:, http вместо https,
+   * пробелы в адресе, относительные адреса; картинки без src, по http, без alt.
+   * Плейсхолдер в адресе ({{embedded.unsubscribe_link}}) — это нормально.
+   */
+  function linkChecks(html) {
+    const src = String(html || '');
+    const scan = blankNonContent(src);
+    const out = [];
+    const add = (level, type, index, raw, message, fix = null) => out.push({ level, type, cat: 'links', message, line: lineAt(src, index), raw, snippet: snippetAt(src, index, raw.length), fix, index });
+    const attr = (tag, name) => { const m = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')); return m ? (m[1] ?? m[2] ?? m[3] ?? '') : null; };
+    const isTpl = (u) => /^\s*\{\{/.test(u);
+    for (const m of scan.matchAll(/<a\b[^>]*>/gi)) {
+      const tag = src.slice(m.index, m.index + m[0].length);
+      const href = attr(tag, 'href');
+      if (href == null) continue; // якорь без href — не ссылка
+      const h = href.trim();
+      if (!h || h === '#') {
+        // Обёртка вокруг одной картинки (<a href="#"><img></a>) — частый приём вёрстки, не кнопка: пропускаем.
+        const close = scan.indexOf('</a>', m.index);
+        const inner = close > 0 ? src.slice(m.index + m[0].length, close) : '';
+        const text = inner.replace(/<[^>]*>/g, '').replace(/&nbsp;|&zwnj;|\s/g, '');
+        if (text) add('error', 'link', m.index, tag, `Пустая ссылка (href ${h ? '«#»' : 'пустой'}) на «${text.slice(0, 40)}» — кнопка никуда не ведёт.`);
+      }
+      else if (/^javascript:/i.test(h)) add('error', 'link', m.index, tag, 'Ссылка javascript: — почтовые клиенты её вырежут.');
+      else if (isTpl(h) || /^(mailto|tel):/i.test(h)) { /* плейсхолдер или почта/телефон — ок */ }
+      else if (/^http:\/\//i.test(h)) add('warn', 'link', m.index, tag, `Ссылка по http: ${h.slice(0, 80)} — нужен https.`, h.replace(/^http:/i, 'https:'));
+      else if (!/^https:\/\//i.test(h)) add('error', 'link', m.index, tag, `Относительная или битая ссылка: «${h.slice(0, 80)}» — в письме не откроется.`);
+      if (h && /\s/.test(h.replace(/\{\{[^}]*\}\}/g, ''))) add('error', 'link', m.index, tag, `Пробел в адресе ссылки: «${h.slice(0, 80)}».`, h.replace(/\s+/g, ''));
+    }
+    const noAlt = [];
+    for (const m of scan.matchAll(/<img\b[^>]*>/gi)) {
+      const tag = src.slice(m.index, m.index + m[0].length);
+      const s = (attr(tag, 'src') || '').trim();
+      if (!s) add('error', 'image', m.index, tag, 'Картинка без src — будет пустое место или «битая» иконка.');
+      else if (isTpl(s) || /^data:/i.test(s)) { /* ок */ }
+      else if (/^http:\/\//i.test(s)) add('warn', 'image', m.index, tag, `Картинка по http — Gmail и Apple Mail могут не показать: ${s.slice(0, 80)}`, s.replace(/^http:/i, 'https:'));
+      else if (!/^https:\/\//i.test(s)) add('error', 'image', m.index, tag, `Относительный адрес картинки «${s.slice(0, 80)}» — в письме не загрузится.`);
+      if (attr(tag, 'alt') == null) noAlt.push(m.index);
+    }
+    // Без alt — одной строкой на локаль и как справка: в наших шаблонах это норма вёрстки, не ошибка.
+    if (noAlt.length) out.push({ level: 'info', type: 'image', cat: 'links', message: `Картинок без alt: ${noAlt.length} — при выключенных картинках на их месте будет пусто.`, line: lineAt(src, noAlt[0]), raw: '', snippet: '', fix: null, index: noAlt[0] });
+    return out;
+  }
 
   // Верифицирован: встроенный ключ (сверен с разработкой) или отмечен «✓ сверено» в окне.
   // Добавленный вручную или импортом без отметки — не верифицирован: жёлтым.
@@ -424,6 +470,7 @@
     for (const l of list) {
       const iss = out[l.code];
       if (!String(l.html || '').trim()) iss.push(mk('error', 'empty', 'HTML', 'Локаль пустая — пользователь с этим языком получит пустое письмо (или его не отправят).'));
+      else iss.push(...linkChecks(l.html));
       const s = String(l.subject == null ? '' : l.subject);
       if (!s.trim()) iss.push(mk('error', 'subject', 'Subject', 'Пустой Subject.'));
       else {
@@ -506,17 +553,18 @@
     const all = [...results.values()].flatMap((r) => r.issues);
     const count = (cat, level) => all.filter((i) => i.cat === cat && (!level || i.level === level)).length;
     const strip = ({ index, ...x }) => x;
-    const byCat = (list) => Object.fromEntries(['syntax', 'contract', 'content', 'sim'].map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
+    const byCat = (list) => Object.fromEntries(CATS.map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
     const warnings = all.filter((i) => i.level === 'warn').length + Object.keys(cmp.diffs).length;
     return {
       title: o.title || o.template || null, template: o.template || null, env: o.env || null, at: new Date().toISOString(),
       // Что реально проверялось: без контракта «контракт» не проверен, а не «ок».
-      checked: { syntax: true, contract: contract ? contract.name : false, content: true, simulation: true },
+      checked: { syntax: true, contract: contract ? contract.name : false, content: true, links: true, simulation: true },
       contractKeys: contract ? contract.keys : null,
       summary: {
         syntaxErrors: count('syntax', 'error'),
         contractErrors: contract ? count('contract', 'error') : null,
         contentErrors: count('content', 'error'),
+        linkErrors: count('links', 'error'),
         warnings,
         simulation: count('sim'),
       },
@@ -528,6 +576,20 @@
         };
       }),
     };
+  }
+
+  /**
+   * Чистый HTML с подставленными значениями — как письмо придёт пользователю:
+   * без подсветки и меток; ключи вне контракта и неизвестные без значения — пусто.
+   * Для отправки теста и «⬇ HTML с данными». Оригинал в UCC не меняется.
+   */
+  function renderClean(html, opts = {}) {
+    const out = render(html, { ...opts, highlight: false });
+    return out.replace(/<span style="[^"]*" title="([^"]*)">([\s\S]*?)<\/span>/g, (m, title, inner) => {
+      if (/неизвестный плейсхолдер, значение вписано|не верифицирован/.test(title)) return inner.replace(/^∅$/, '');
+      if (/не передаётся в это письмо/.test(title)) return '';
+      return /^\{\{/.test(inner) || /Ошибка/.test(title) ? '' : inner;
+    });
   }
 
   /** Как письмо прочитается: видимый текст после подстановки (для агента). */
@@ -635,6 +697,7 @@
       pill('Синтаксис', catCount('syntax', 'error'));
       pill('Контракт', catCount('contract', 'error'), !contract);
       pill('Локали и Subject', catCount('content', 'error'));
+      pill('Ссылки и картинки', catCount('links', 'error'));
       const warns = [...results.keys()].reduce((s, c) => s + warnsOf(c), 0);
       row.append(h('span', `color:${warns ? '#fcd34d' : '#8b97ab'}`, `Предупреждения: ${warns}`));
       row.append(h('span', 'color:#8b97ab', `Симуляция пустых: ${catCount('sim')}`));
@@ -652,6 +715,17 @@
       head.append(btn(state.images ? '🖼 Картинки' : '🚫 Картинки', () => { state.images = !state.images; paint(); }, state.images));
       head.append(btn('Desktop', () => { state.width = 640; paint(); }, state.width === 640));
       head.append(btn('Mobile', () => { state.width = 375; paint(); }, state.width === 375));
+      head.append(btn('⬇ HTML с данными', () => {
+        // Текущая локаль с теми значениями, что выставлены сейчас (вкладка «Значения», режим пустых).
+        const l = current();
+        const html = renderClean(l.html, { registry, contract, mode: state.mode, sections: state.sections, values: state.values });
+        const name = `${String(o.template || o.title || 'mail').replace(/[^\w.-]+/g, '_')}.${l.code}.${state.mode === 'empty' ? 'empty' : 'test'}.html`;
+        try {
+          const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+          const a = doc.createElement('a'); a.href = url; a.download = name; doc.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+        } catch (e) { if (root.alert) root.alert(`Не получилось скачать: ${e.message}`); }
+      }));
       if (o.onExport) head.append(btn('⬇ Отчёт', () => o.onExport(report())));
       head.append(btn('✕', close));
     }
@@ -727,7 +801,7 @@
         panel.append(h('div', 'color:#86efac;font-weight:600', `✓ ${l.code.toUpperCase()}: ошибок и предупреждений нет`));
         if (!contract) panel.append(h('div', 'color:#fcd34d;font-size:12px;margin-top:2px', 'Контракт не проверен — для этого письма нет списка переменных.'));
       }
-      for (const cat of ['syntax', 'contract', 'content', 'sim']) {
+      for (const cat of CATS) {
         const list = r.issues.filter((i) => i.cat === cat);
         if (!list.length) continue;
         panel.append(h('div', 'margin:10px 0 5px;color:#8b97ab;font-size:11px;text-transform:uppercase;letter-spacing:.03em', `${CAT_TITLE[cat]} · ${list.length}`));
@@ -897,15 +971,16 @@
     }
     function report() {
       const strip = ({ index, ...x }) => x;
-      const byCat = (list) => Object.fromEntries(['syntax', 'contract', 'content', 'sim'].map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
+      const byCat = (list) => Object.fromEntries(CATS.map((c) => [c, list.filter((i) => i.cat === c).map(strip)]));
       return {
         title: o.title, template: o.template || null, env: o.env, at: new Date().toISOString(),
         // Что реально проверялось: без контракта «контракт» не проверен, а не «ок».
-        checked: { syntax: true, contract: contract ? contract.name : false, content: true, simulation: true },
+        checked: { syntax: true, contract: contract ? contract.name : false, content: true, links: true, simulation: true },
         summary: {
           syntaxErrors: catCount('syntax', 'error'),
           contractErrors: contract ? catCount('contract', 'error') : null,
           contentErrors: catCount('content', 'error'),
+          linkErrors: catCount('links', 'error'),
           warnings: [...results.keys()].reduce((s, c) => s + warnsOf(c), 0),
           simulation: catCount('sim'),
         },
@@ -917,7 +992,7 @@
     return { close, report, results };
   }
 
-  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, isVerified, contractFor, analyze, check, previewText, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
+  root.RetKitPlaceholderQA = { DEFAULT_REGISTRY, DEPRECATED, CONTRACTS, CAT, CATS, linkChecks, isVerified, contractFor, analyze, check, previewText, renderClean, render, renderText, compareLocales, localeChecks, safePreview, openInspector };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 
@@ -1203,7 +1278,7 @@
     };
   }
 
-  const VERSION = '0.21.0';
+  const VERSION = '0.22.0';
   const KEY = { pull: 'retkit.ucc.pull', reply: 'retkit.ucc.reply', push: 'retkit.ucc.push', status: 'retkit.ucc.status' };
   const gm = {
     get: (k, d) => { try { return GM_getValue(k, d); } catch { return d; } },
@@ -1342,10 +1417,12 @@
         fromText: `${mine.name || `id ${templateId()}`}${mine.microservice ? ` · ${mine.microservice}` : ''} · ${mine.locales || '?'} лок.`,
         name: mine.name, microservice: mine.microservice,
         toHost: otherHost(location.host), anyEnv: false,
+        isHere: true, // источник — это письмо: из диалога можно открыть проверку
         collect: () => collect(templateId(), kind),
         from: (src) => ({ host: location.host, label: envName(location.host), id: src.id, name: src.name, microservice: src.microservice }),
       };
     }
+    const CATS_ERR = (byCat) => Object.values(byCat || {}).some((list) => list.some((i) => i.level === 'error'));
     function openTransfer(source = uccSource()) {
       document.getElementById(MENU_ID)?.remove();
       let toHost = source.toHost;
@@ -1469,8 +1546,27 @@
           group('Без изменений', same, '#273449', '#94a3b8');
           group(`Есть только в ${envName(target.host)} — не трогаем`, onlyTarget, 'transparent', '#64748b');
           if (!src.locales.some((l) => l.subject)) result.append(el2('div', `margin-top:8px;color:${C.mute};font-size:12px`, 'Subject в источнике нет — в UCC останется прежний.'));
+          // Проверка источника перед заливкой: те же правила, что «🧪 Проверить плейсхолдеры».
+          let qaErrors = 0;
+          try {
+            const QA = qaModule();
+            if (QA) {
+              const rep = QA.check({ template: src.name, locales: src.locales.map((l) => ({ code: l.code.toLowerCase(), subject: l.subject || '', html: l.html })), registry: gm.get(QA_REGISTRY, {}) || {}, contracts: gm.get(QA_CONTRACTS, {}) || {} });
+              const sm = rep.summary;
+              qaErrors = sm.syntaxErrors + (sm.contractErrors || 0) + sm.contentErrors + sm.linkErrors;
+              const bad = rep.locales.filter((l) => CATS_ERR(l.issues)).map((l) => l.code.toUpperCase());
+              const qaRow = el2('div', `margin-top:10px;padding:8px 10px;border-radius:9px;font-size:12px;background:${qaErrors ? '#2a1215' : '#0f2a1a'};border:1px solid ${qaErrors ? '#7f1d1d' : '#14532d'};color:${qaErrors ? '#fca5a5' : '#86efac'}`,
+                qaErrors ? `🧪 В источнике ошибок: ${qaErrors} (${bad.join(', ')})${sm.contractErrors == null ? ' · контракт не проверен' : ''}` : `🧪 Проверка источника: ошибок нет${sm.contractErrors == null ? ' (контракт не проверен)' : ''}${sm.warnings ? ` · предупреждений ${sm.warnings}` : ''}`);
+              if (qaErrors && source.isHere) {
+                const look = el2('button', 'margin-left:8px;padding:2px 8px;border-radius:6px;border:1px solid #7f1d1d;background:transparent;color:#fecaca;cursor:pointer;font:600 11px system-ui,sans-serif', 'Посмотреть');
+                look.onclick = () => { box.remove(); openQA(); };
+                qaRow.append(look);
+              }
+              result.append(qaRow);
+            }
+          } catch {}
           const n = changed.length + create.length;
-          setGo('ready', n ? `⚡ Залить в ${wordOf(target.kind)} ${envName(target.host)} · ${n} лок.` : `↻ Залить ещё раз (изменений нет)`);
+          setGo('ready', `${qaErrors ? '⚠ ' : ''}${n ? `⚡ Залить в ${wordOf(target.kind)} ${envName(target.host)} · ${n} лок.` : `↻ Залить ещё раз (изменений нет)`}`);
           alt.style.display = 'inline';
           alt.textContent = `или открыть ${wordOf(target.kind)} ${envName(target.host)} и вставлять по локали →`;
           alt.onclick = () => {
@@ -1738,6 +1834,8 @@
         (unknown.length ? `• нет в каталоге UCC — пропущу (${unknown.length}): ${up(unknown)}\n` : '') +
         `\n«Set as Ready» не нажимаю. Залить?`;
       if (!ask(plan)) return null;
+      // Резервная копия того, что перезапишется: «↶ Откатить последнюю заливку» в меню этого письма.
+      if (changed.length) saveBackup(target, tpl, changed.map((c) => have.get(c)).map((rec) => ({ code: codeOf(rec), subject: rec.subject || '', html: rec.html_body || '' })), fromName);
       if (creatable.length) {
         report(`Создаю локали: ${up(creatable)}…`);
         await api.send('POST', `${base}/locales`, creatable.map((c) => ({ locale_id: catalog[c] })));
@@ -1768,6 +1866,43 @@
       gm.set('retkit.ucc.updated', { ts: now(), host: target.host, kind: target.kind, id: String(target.id), from: fromName });
       return res;
     }
+    // ─── Резервные копии перед перезаписью ───────────────────────────────────
+    // По 3 последних на письмо, не больше 40 писем (старые удаляются). Хранятся в Tampermonkey.
+    const BACKUP_PREFIX = 'retkit.ucc.backup.';
+    const backupKey = (t) => `${BACKUP_PREFIX}${t.host}|${t.kind || 'email'}|${t.id}`;
+    function saveBackup(target, tpl, locales, fromName) {
+      try {
+        const key = backupKey(target);
+        const list = gm.get(key, []) || [];
+        list.unshift({ ts: now(), name: tpl.name, from: fromName || '', locales });
+        gm.set(key, list.slice(0, 3));
+        const all = gm.keys().filter((k) => k.startsWith(BACKUP_PREFIX)).map((k) => [k, (gm.get(k, []) || [])[0]?.ts || 0]).sort((a, b) => b[1] - a[1]);
+        for (const [k] of all.slice(40)) gm.del(k);
+      } catch {}
+    }
+    function lastBackup() {
+      const id = templateId();
+      if (!id) return null;
+      return (gm.get(backupKey({ host: location.host, kind: pageKind(), id }), []) || [])[0] || null;
+    }
+    async function rollback() {
+      const b = lastBackup();
+      if (!b) return;
+      const target = { host: location.host, kind: pageKind(), id: templateId() };
+      const when = new Date(b.ts).toLocaleString();
+      const r = await pushToUcc(target, b.locales, {
+        fromName: `копия от ${when}`,
+        ask: (plan) => W.confirm?.(`↶ Откат к копии от ${when} (до заливки${b.from ? ` из «${b.from}»` : ''}).\n\n${plan}`),
+      });
+      if (!r) return;
+      const key = backupKey(target);
+      const list = gm.get(key, []) || [];
+      // Сама откатная заливка сохранила свою копию первой — убираем её и использованную.
+      gm.set(key, list.filter((x) => x.ts !== b.ts && !(x.from || '').startsWith('копия от ')));
+      W.alert?.(`${pushSummary(r)}\n\nСтраница обновится, чтобы показать откат.`);
+      try { W.location.reload(); } catch {}
+    }
+    try { W.__retkitUccBackup = { last: lastBackup, rollback }; } catch {}
     function pushSummary(r) {
       return `✓ Сохранено: ${r.ok.length}${r.failed.length ? `\n✕ Ошибки: ${r.failed.join('; ')}` : ''}${r.skipped.length ? `\nПропущено (нет в каталоге UCC): ${r.skipped.map((c) => c.toUpperCase()).join(', ')}` : ''}${r.warn.length ? `\n⚠ После сохранения код отличается: ${r.warn.join(', ')} — проверьте в UCC` : ''}`;
     }
@@ -1888,6 +2023,8 @@
       menu.append(itemButton('🧪 Проверить плейсхолдеры', 'все локали: ошибки красным, письмо с тестовыми данными', () => { menu.remove(); openQA(); }));
       menu.append(itemButton(aiOnline() ? '🤖 AI на связи — окно связи' : '🤖 Подключить AI (Claude / Codex)', 'агент читает письма UCC и проверяет плейсхолдеры; ничего не меняет', () => { menu.remove(); if (aiOnline()) { try { AI.win.focus(); } catch {} } else openAiLink(); }));
       const to = envName(otherHost(location.host));
+      const bk = lastBackup();
+      if (bk) menu.append(itemButton('↶ Откатить последнюю заливку', `вернуть ${bk.locales.length} лок. как было ${new Date(bk.ts).toLocaleString()}${bk.from ? ` (до «${bk.from}»)` : ''}`, () => { menu.remove(); rollback(); }));
       menu.append(itemButton(`⇄ Перенести в UCC ${to}`, `в то же письмо в ${to}: код + Subject по локалям`, () => openTransfer()));
 
       section(menu, '→ MoEngage');
