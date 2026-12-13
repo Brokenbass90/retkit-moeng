@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.24.0
+// @version      0.25.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -734,7 +734,8 @@
       if (o.onSendTest) {
         head.append(btn('✉ Отправить тест', () => {
           // Все локали — с текущими значениями и режимом; что отправлять, выбирается в окне отправки.
-          const opts = { registry, contract, mode: state.mode, sections: state.sections, values: state.values, keepEmbedded: true };
+          // Футер тоже тестовыми значениями: тестовая отправка UCC {{embedded.*}} не подставляет.
+          const opts = { registry, contract, mode: state.mode, sections: state.sections, values: state.values };
           o.onSendTest({
             current: state.code,
             mode: state.mode,
@@ -1241,7 +1242,10 @@
       '{{embedded.risk_warning}}': "{{ContentBlock['iq_risk_warning_noreg_{LANG}']}}",
       '{{embedded.company_terms_link}}': "{{ContentBlock['iq_terms_noreg_url']}}",
       '{{embedded.domain}}/traderoom/': 'https://iqbroker.co/lp/multilink/asset?aff=7&amp;afftrack=mail_system&amp;retrack=system',
+      '{{embedded.unsubscribe_link}}': "{{ContentBlock['iq_unsubscribe']}}",
     },
+    // Атрибуты ссылок UCC → MoEngage (универсальная ссылка приложения).
+    attributes: { ' universal="true"': ' universal-link="true"' },
     moengageLocales: { en: 'en_US', ar: 'ar_KW', es: 'es_ES', pt: 'pt_PT', th: 'th_TH', id: 'id_ID', vi: 'vi_VN', fr: 'fr_FR' },
     afterTerms: "<br><a data-msys-unsubscribe=\"1\" href=\"{{ContentBlock['iq_unsubscribe']}}\" style=\"color: {BG}; text-decoration: none;\">Manage your preference here</a>",
   };
@@ -1251,6 +1255,7 @@
     const lang = String(code || '').toUpperCase();
     let out = String(html || '');
     for (const [from, to] of Object.entries(MAP.replace)) if (to) out = out.split(from).join(to.split('{LANG}').join(lang));
+    for (const [from, to] of Object.entries(MAP.attributes || {})) out = out.split(from).join(to);
     return addAfterTerms(out);
   }
 
@@ -1294,7 +1299,10 @@
     };
   }
 
-  const VERSION = '0.24.0';
+  const VERSION = '0.25.0';
+  // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
+  // даже если окно переноса закрыли и открыли снова.
+  const PROGRESS = 'retkit.progress';
   const KEY = { pull: 'retkit.ucc.pull', reply: 'retkit.ucc.reply', push: 'retkit.ucc.push', status: 'retkit.ucc.status' };
   const gm = {
     get: (k, d) => { try { return GM_getValue(k, d); } catch { return d; } },
@@ -1655,6 +1663,14 @@
         to.append(b);
       }
       box.append(to, result);
+      // Окно закрыли во время переноса и открыли снова — показать, что перенос идёт / чем закончился.
+      const pg = gm.get(PROGRESS, null);
+      if (pg && /^MoEngage/.test(pg.text || '') && now() - (pg.ts || 0) < (pg.state === 'running' ? 15 * 60000 : 3 * 60000)) {
+        const line = el2('div', `margin-top:8px;padding:7px 9px;border-radius:8px;background:${pg.state === 'running' ? '#1e3a8a' : pg.state === 'done' ? '#14532d' : '#7c2d12'}`, `${pg.state === 'running' ? '⏳ ' : ''}${pg.text}`);
+        line.dataset.moOut = '1';
+        box.insertBefore(line, to);
+        if (pg.state === 'running' && pg.requestId) activeRequest = pg.requestId;
+      }
       document.body.appendChild(box);
       if (tabsMo.length === 1) { chosen = tabsMo[0]; check(); }
 
@@ -1707,6 +1723,10 @@
       }
     }
     gm.on(KEY.status, (st) => {
+      if (st?.requestId) {
+        const text = st.state === 'running' ? `MoEngage: переношу ${st.done || 0}/${st.total || '?'}` : st.state === 'done' ? (st.failed ? `MoEngage: перенесено ${st.ok}, ошибок ${st.failed}` : `MoEngage: перенесено ${st.ok} — сохраните кампанию`) : `MoEngage: ${st.error || 'ошибка'}`;
+        if (IS_UCC || IS_STUDIO) gm.set(PROGRESS, { ts: now(), state: st.state === 'done' && st.failed ? 'partial' : st.state, text, requestId: st.requestId });
+      }
       if (!st || st.requestId !== activeRequest) return;
       const out = document.getElementById(MENU_ID)?.querySelector?.('[data-mo-out]');
       if (!out) return;
@@ -1829,7 +1849,19 @@
      * target = { host, kind, id }; locales = [{ code, subject, html }]. Можно повторять сколько угодно —
      * каждый раз перезаписывает. ask(plan) → true/false (подтверждение человека).
      */
-    async function pushToUcc(target, locales, { report = () => {}, ask = (m) => W.confirm?.(m), fromName = '' } = {}) {
+    async function pushToUcc(target, locales, { report: report0 = () => {}, ask = (m) => W.confirm?.(m), fromName = '' } = {}) {
+      const where = `${wordOf(target.kind)} UCC ${envName(target.host)} #${target.id}`;
+      const report = (t) => { try { report0(t); } catch {} gm.set(PROGRESS, { ts: now(), state: 'running', text: `${where}: ${t}` }); };
+      try {
+        const r = await pushToUccInner(target, locales, { report, ask, fromName });
+        if (r) gm.set(PROGRESS, { ts: now(), state: r.failed.length ? 'partial' : 'done', text: `${where}: сохранено ${r.ok.length}${r.failed.length ? `, ошибок ${r.failed.length}` : ''}` });
+        return r;
+      } catch (error) {
+        gm.set(PROGRESS, { ts: now(), state: 'error', text: `${where}: ${error?.message || error}` });
+        throw error;
+      }
+    }
+    async function pushToUccInner(target, locales, { report, ask, fromName }) {
       const api = uccApi(target.host);
       const base = `${apiOf(target.kind)}/${target.id}`;
       let tpl = await api.get(base);
@@ -2084,7 +2116,7 @@
     // подставленными значениями кладётся в отдельный служебный шаблон PROD — «песочницу» (её имя
     // начинается с retkit.test), и тест шлётся штатной функцией UCC из неё. Письмо человека не
     // меняется; его кнопка Email Testing по-прежнему шлёт голые плейсхолдеры. INT тесты на почту
-    // не отправляет — песочница только в PROD. Футер {{embedded.*}} подставляет UCC.
+    // не отправляет — песочница только в PROD. Футер — тестовыми значениями (UCC в тестах его не подставляет).
     const SEND_HOST = 'ucc.iqoption.com';
     const SANDBOX_KEY = 'retkit.ucc.sandbox.v2'; // { [brand_id]: id служебной копии в PROD }
     const SANDBOX_NAME = 'retkit.test-sandbox';
@@ -2373,6 +2405,15 @@
       });
     } catch {}
 
+    /** Короткая строка хода переноса для кнопки: ⏳ идёт / ✓ готово (2 мин) / ⚠ ошибки (2 мин). */
+    function progressLine() {
+      const pg = gm.get(PROGRESS, null);
+      if (!pg) return '';
+      const age = now() - (pg.ts || 0);
+      if (pg.state === 'running' && age < 15 * 60000) return `⏳ ${pg.text}`;
+      if (age < 2 * 60000) return `${pg.state === 'done' ? '✓' : '⚠'} ${pg.text}`;
+      return '';
+    }
     function syncPill() {
       const id = templateId();
       let pill = document.getElementById(PILL_ID);
@@ -2389,7 +2430,9 @@
       pill.style.color = '#fff';
       pill.textContent = '';
       const d = el2('span', `width:8px;height:8px;border-radius:50%;flex:0 0 8px;background:${links ? '#4ade80' : '#cbd5e1'}`);
-      pill.append(d, document.createTextNode(job ? `RetKit ▾ · перенос из ${job.from.label || envName(job.from.host)}` : `RetKit ▾${links ? ` · MoEngage: ${links}` : ''}`));
+      const pg = progressLine();
+      pill.append(d, document.createTextNode(pg ? `RetKit ▾ · ${pg}` : job ? `RetKit ▾ · перенос из ${job.from.label || envName(job.from.host)}` : `RetKit ▾${links ? ` · MoEngage: ${links}` : ''}`));
+      if (pg && /^⏳/.test(pg)) pill.style.background = '#1d4ed8';
       renderGuide();
       pill.title = 'RetKit: ZIP письма, перенос в MoEngage, перенос в другое письмо UCC';
     }
@@ -2458,7 +2501,8 @@
           };
           document.body.appendChild(b);
         }
-        b.textContent = n ? `→ UCC · ${n} лок.` : '→ UCC';
+        const pg = progressLine();
+        b.textContent = pg || (n ? `→ UCC · ${n} лок.` : '→ UCC');
         b.style.opacity = n ? '1' : '.6';
       }
       syncStudio();

@@ -66,7 +66,7 @@ const fetch = async (url, opts) => { calls.push(opts?.method || 'GET'); return {
 // 1. Вкладка UCC: кнопки, присутствие, карта = tools/ucc-footer-map.json
 const ucc = tab('ucc.int.iqoption.com', '/email-templates/15928/edit', { fetch });
 const exp = ucc.sandbox.__retkitUccExport;
-assert.deepEqual(JSON.parse(JSON.stringify(exp.MAP)), { replace: mapFile.replace, moengageLocales: mapFile.moengageLocales, afterTerms: mapFile.afterTerms });
+assert.deepEqual(JSON.parse(JSON.stringify(exp.MAP)), { replace: mapFile.replace, attributes: mapFile.attributes, moengageLocales: mapFile.moengageLocales, afterTerms: mapFile.afterTerms });
 assert.ok(ucc.dom.nodes.find((n) => n.id === 'retkit-ucc-pill'), 'одна кнопка RetKit');
 assert.ok(!ucc.dom.nodes.find((n) => n.id === 'retkit-ucc-export' && !n.removed), 'отдельной кнопки ZIP больше нет');
 await tick(); await tick();
@@ -87,6 +87,14 @@ assert.match(t.locales[1].html, /iqbroker\.co\/lp\/multilink/);
 assert.match(t.locales[1].html, /iq_terms_noreg_url'\]\}\}">T<\/a><br><a data-msys-unsubscribe="1" href="\{\{ContentBlock\['iq_unsubscribe'\]\}\}"/, 'отписка сразу после Terms');
 assert.match(t.locales[2].html, /iq_unsubscribe'\]\}\}"[^>]*>Manage your preference here<\/a><\/body>|iq_unsubscribe/, 'без Terms — перед </body>');
 assert.equal(exp.applyFooter(t.locales[1].html, 'en').split('iq_unsubscribe').length, 2, 'не вставляется повторно');
+{
+  // Отписка UCC → блок MoEngage (без второй, скрытой); universal → universal-link.
+  const f = exp.applyFooter('<a href="https://x.com" universal="true">A</a><a href="{{embedded.company_terms_link}}">T</a><a href="{{embedded.unsubscribe_link}}">Unsub</a></body>', 'en');
+  assert.match(f, /<a href="\{\{ContentBlock\['iq_unsubscribe'\]\}\}">Unsub<\/a>/);
+  assert.equal(f.split('iq_unsubscribe').length, 2, 'скрытая отписка не добавляется, если своя уже есть');
+  assert.match(f, /universal-link="true"/);
+  assert.doesNotMatch(f, / universal="true"/);
+}
 assert.match(t.locales[2].html, /iq_risk_warning_noreg_PT/);
 assert.equal(t.footerLeftovers.length, 0);
 assert.equal(t.senderEmail, 'noreply@iqoption.com');

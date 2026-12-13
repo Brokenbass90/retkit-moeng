@@ -706,7 +706,8 @@
       if (o.onSendTest) {
         head.append(btn('✉ Отправить тест', () => {
           // Все локали — с текущими значениями и режимом; что отправлять, выбирается в окне отправки.
-          const opts = { registry, contract, mode: state.mode, sections: state.sections, values: state.values, keepEmbedded: true };
+          // Футер тоже тестовыми значениями: тестовая отправка UCC {{embedded.*}} не подставляет.
+          const opts = { registry, contract, mode: state.mode, sections: state.sections, values: state.values };
           o.onSendTest({
             current: state.code,
             mode: state.mode,

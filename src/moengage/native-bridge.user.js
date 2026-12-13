@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.12.3
+// @version      0.12.4
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @require      https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/src/retkit-moengage.user.js
@@ -1105,7 +1105,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.12.3');
+    setTextContentIfChanged(version, 'v0.12.4');
     return true;
   }
 
@@ -2247,7 +2247,13 @@
       const beforeEditor = getNativeEditorOutsideWorkspace();
       lastLocaleSwitch = { locale, beforeEditor, beforeHtml: String(beforeEditor?.getValue?.() || ''), at: Date.now(), settled: false };
     }
-    const direct = findDirectLocaleControl(locale);
+    // Пока MoEngage перерисовывает тяжёлую локаль (AR, большой HTML), вкладок на миг нет —
+    // ждём их до 5 с, а не падаем сразу «tab … was not found».
+    let direct = findDirectLocaleControl(locale);
+    for (let waited = 0; !direct && waited < 5000; waited += 200) {
+      await wait(200);
+      direct = findDirectLocaleControl(locale);
+    }
     if (direct?.type === 'select') setNativeSelect(direct.control, direct.option);
     else if (direct?.type === 'click') {
       // Вкладка в конце длинного списка может быть за краем — сначала прокрутить к ней.
@@ -4857,7 +4863,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.12.3' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.12.4' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4883,7 +4889,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.12.3 loaded');
+    console.log('[RetKit] MoEngage bridge v0.12.4 loaded');
   }
 
   bootBridge();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.12.3
+// @version      0.12.4
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -3324,7 +3324,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.12.3</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.12.4</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3349,7 +3349,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.12.3',
+        version: '0.12.4',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -4930,7 +4930,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.12.3 loaded');
+    console.log('[RetKit] MoEngage workspace v0.12.4 loaded');
   }
 
   boot();
@@ -7440,7 +7440,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.12.3',
+          clientVersion: '0.12.4',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -7879,16 +7879,21 @@ module.exports = { isRtlLocale, applyRtl };
   }
 
   /** Открыть вкладку локали и убедиться, что открыта именно она (по реальной вкладке, не по ответу switch). */
-  async function openLocale(a, mo) {
+  async function openLocale(a, mo, htmlLength = 0) {
     const want = localeKey(mo);
+    // Тяжёлое письмо (арабское, 60+ КБ) MoEngage переключает дольше — ждём пропорционально размеру.
+    const extra = Math.min(9000, Math.round((Number(htmlLength) || 0) / 10000) * 1000);
     const current = () => { try { return localeKey(a.getNativeTabLocale?.() || a.getActiveLocale?.() || ''); } catch { return ''; } };
     if (current() === want) return;
     // MoEngage иногда не успевает перерисовать вкладку (длинный список локалей, тяжёлый HTML) —
     // до 3 попыток с ожиданием подольше. В чужую вкладку всё равно не пишем.
     let ok = false; let now = '';
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      try { ok = await a.switchLocale(mo, { timeoutMs: 6000 }); } catch { ok = false; }
-      for (let i = 0; i < 15 && current() !== want; i += 1) await wait(200);
+      // Перед кликом — дождаться, пока прошлое переключение осело (вкладка не меняется 600 мс).
+      for (let stable = 0, prev = current(), guard = 0; stable < 3 && guard < 40; guard += 1) { await wait(200); const cur = current(); stable = cur === prev ? stable + 1 : 0; prev = cur; }
+      if (current() === want) return;
+      try { ok = await a.switchLocale(mo, { timeoutMs: 6000 + extra }); } catch { ok = false; }
+      for (let i = 0; i < 30 + extra / 200 && current() !== want; i += 1) await wait(200);
       now = current();
       if (now === want || (!now && ok)) return;
       await wait(600);
@@ -7924,7 +7929,7 @@ module.exports = { isRtlLocale, applyRtl };
           c?.setMultiLocaleBusy?.(true, `UCC ${i + 1}/${todo.length}…`);
           onLocale(l.mo, 'run');
           try {
-            await openLocale(a, l.mo);
+            await openLocale(a, l.mo, l.html.length);
             const w = await a.setLocaleHtmlStable(l.mo, l.html);
             if (!w?.ok) throw new Error(w?.reason || 'MoEngage не удержал HTML');
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
@@ -7937,6 +7942,30 @@ module.exports = { isRtlLocale, applyRtl };
             const reason = error?.message || String(error);
             results.push({ locale: l.mo, ok: false, reason });
             say(`${l.mo}: ${reason}`, 'error');
+            onLocale(l.mo, 'fail', reason);
+          }
+        }
+        // Второй заход по неудавшимся: обычно MoEngage просто не успел переключиться.
+        const retry = todo.filter((l) => results.some((r) => r.locale === l.mo && !r.ok && r.reason !== 'нет в письме'));
+        if (retry.length) say(`Повторяю неудавшиеся: ${retry.map((l) => l.mo).join(', ')}`, 'warn');
+        for (const l of retry) {
+          c?.setMultiLocaleBusy?.(true, `UCC повтор ${l.mo}…`);
+          onLocale(l.mo, 'run');
+          try {
+            await wait(800);
+            await openLocale(a, l.mo, l.html.length);
+            const w = await a.setLocaleHtmlStable(l.mo, l.html);
+            if (!w?.ok) throw new Error(w?.reason || 'MoEngage не удержал HTML');
+            if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
+            await wait(300);
+            const got = String(a.getSubject?.() ?? l.subject);
+            if (got.trim() !== String(l.subject).trim()) throw new Error(`Subject не удержался («${got}»)`);
+            for (let k = results.length - 1; k >= 0; k -= 1) if (results[k].locale === l.mo) results.splice(k, 1);
+            results.push({ locale: l.mo, ok: true });
+            onLocale(l.mo, 'ok', `HTML ${l.html.length} симв. · «${l.subject}» (со 2-й попытки)`);
+          } catch (error) {
+            const reason = error?.message || String(error);
+            const r = results.find((x) => x.locale === l.mo); if (r) r.reason = reason;
             onLocale(l.mo, 'fail', reason);
           }
         }
@@ -10868,7 +10897,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.12.3');
+    setTextContentIfChanged(version, 'v0.12.4');
     return true;
   }
 
@@ -12010,7 +12039,13 @@ module.exports = { isRtlLocale, applyRtl };
       const beforeEditor = getNativeEditorOutsideWorkspace();
       lastLocaleSwitch = { locale, beforeEditor, beforeHtml: String(beforeEditor?.getValue?.() || ''), at: Date.now(), settled: false };
     }
-    const direct = findDirectLocaleControl(locale);
+    // Пока MoEngage перерисовывает тяжёлую локаль (AR, большой HTML), вкладок на миг нет —
+    // ждём их до 5 с, а не падаем сразу «tab … was not found».
+    let direct = findDirectLocaleControl(locale);
+    for (let waited = 0; !direct && waited < 5000; waited += 200) {
+      await wait(200);
+      direct = findDirectLocaleControl(locale);
+    }
     if (direct?.type === 'select') setNativeSelect(direct.control, direct.option);
     else if (direct?.type === 'click') {
       // Вкладка в конце длинного списка может быть за краем — сначала прокрутить к ней.
@@ -14620,7 +14655,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.12.3' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.12.4' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -14646,7 +14681,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.12.3 loaded');
+    console.log('[RetKit] MoEngage bridge v0.12.4 loaded');
   }
 
   bootBridge();

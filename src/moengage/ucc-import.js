@@ -60,16 +60,21 @@
   }
 
   /** Открыть вкладку локали и убедиться, что открыта именно она (по реальной вкладке, не по ответу switch). */
-  async function openLocale(a, mo) {
+  async function openLocale(a, mo, htmlLength = 0) {
     const want = localeKey(mo);
+    // Тяжёлое письмо (арабское, 60+ КБ) MoEngage переключает дольше — ждём пропорционально размеру.
+    const extra = Math.min(9000, Math.round((Number(htmlLength) || 0) / 10000) * 1000);
     const current = () => { try { return localeKey(a.getNativeTabLocale?.() || a.getActiveLocale?.() || ''); } catch { return ''; } };
     if (current() === want) return;
     // MoEngage иногда не успевает перерисовать вкладку (длинный список локалей, тяжёлый HTML) —
     // до 3 попыток с ожиданием подольше. В чужую вкладку всё равно не пишем.
     let ok = false; let now = '';
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      try { ok = await a.switchLocale(mo, { timeoutMs: 6000 }); } catch { ok = false; }
-      for (let i = 0; i < 15 && current() !== want; i += 1) await wait(200);
+      // Перед кликом — дождаться, пока прошлое переключение осело (вкладка не меняется 600 мс).
+      for (let stable = 0, prev = current(), guard = 0; stable < 3 && guard < 40; guard += 1) { await wait(200); const cur = current(); stable = cur === prev ? stable + 1 : 0; prev = cur; }
+      if (current() === want) return;
+      try { ok = await a.switchLocale(mo, { timeoutMs: 6000 + extra }); } catch { ok = false; }
+      for (let i = 0; i < 30 + extra / 200 && current() !== want; i += 1) await wait(200);
       now = current();
       if (now === want || (!now && ok)) return;
       await wait(600);
@@ -105,7 +110,7 @@
           c?.setMultiLocaleBusy?.(true, `UCC ${i + 1}/${todo.length}…`);
           onLocale(l.mo, 'run');
           try {
-            await openLocale(a, l.mo);
+            await openLocale(a, l.mo, l.html.length);
             const w = await a.setLocaleHtmlStable(l.mo, l.html);
             if (!w?.ok) throw new Error(w?.reason || 'MoEngage не удержал HTML');
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
@@ -118,6 +123,30 @@
             const reason = error?.message || String(error);
             results.push({ locale: l.mo, ok: false, reason });
             say(`${l.mo}: ${reason}`, 'error');
+            onLocale(l.mo, 'fail', reason);
+          }
+        }
+        // Второй заход по неудавшимся: обычно MoEngage просто не успел переключиться.
+        const retry = todo.filter((l) => results.some((r) => r.locale === l.mo && !r.ok && r.reason !== 'нет в письме'));
+        if (retry.length) say(`Повторяю неудавшиеся: ${retry.map((l) => l.mo).join(', ')}`, 'warn');
+        for (const l of retry) {
+          c?.setMultiLocaleBusy?.(true, `UCC повтор ${l.mo}…`);
+          onLocale(l.mo, 'run');
+          try {
+            await wait(800);
+            await openLocale(a, l.mo, l.html.length);
+            const w = await a.setLocaleHtmlStable(l.mo, l.html);
+            if (!w?.ok) throw new Error(w?.reason || 'MoEngage не удержал HTML');
+            if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
+            await wait(300);
+            const got = String(a.getSubject?.() ?? l.subject);
+            if (got.trim() !== String(l.subject).trim()) throw new Error(`Subject не удержался («${got}»)`);
+            for (let k = results.length - 1; k >= 0; k -= 1) if (results[k].locale === l.mo) results.splice(k, 1);
+            results.push({ locale: l.mo, ok: true });
+            onLocale(l.mo, 'ok', `HTML ${l.html.length} симв. · «${l.subject}» (со 2-й попытки)`);
+          } catch (error) {
+            const reason = error?.message || String(error);
+            const r = results.find((x) => x.locale === l.mo); if (r) r.reason = reason;
             onLocale(l.mo, 'fail', reason);
           }
         }
