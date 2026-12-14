@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.27.1
+// @version      0.27.2
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -556,6 +556,8 @@
   const JOB = (id) => `retkit.mg.job.${id}`;
   const RES = (id) => `retkit.mg.res.${id}`;
   const SHOT_W = 1080; // полный скриншот Mailgun (Full) — всё письмо, без потери качества
+  const ALIVE = 'retkit.mg.alive'; // вкладка Mailgun жива и свободна — следующий тест идёт в неё
+  const NEXT = 'retkit.mg.next';
   const CATALOG = 'retkit.mg.catalog'; // список клиентов и остаток превью — чтобы окно открывалось сразу
 
   // ─── чистые помощники (их проверяют тесты) ───────────────────────────────
@@ -591,6 +593,9 @@
   // ─── наша сторона: студия / UCC / MoEngage ───────────────────────────────
   function caller() {
     if (!HAS_GM || PW.RetKitMailgun?.version) return;
+    // Одна вкладка Mailgun на всю серию тестов: следующий тест уходит в неё же (вторую фоновую вкладку Arc может не загрузить).
+    let driverTab = null; let closeTimer = null;
+    const tabFree = () => { const a = GM_getValue(ALIVE, null); return !!(driverTab && !driverTab.closed && a && a.free && Date.now() - a.at < 6000); };
     const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     function start(kind, payload, onUpdate, { timeoutMs = 12 * 60 * 1000, active = false, popup = null } = {}) {
       return new Promise((resolve, reject) => {
@@ -599,9 +604,13 @@
         GM_setValue(PENDING, { id, at: Date.now() });
         let tab = null;
         const url = `${NEW_TEST}#retkit-mg=${id}`;
+        clearTimeout(closeTimer);
         // Окно поверх страницы: видимое окно Mailgun рендерит скриншоты (скрытая вкладка — нет, особенно в Arc).
         if (popup && !popup.closed) { try { popup.location.href = url; tab = popup; } catch {} }
-        if (!tab) { try { tab = GM_openInTab(url, { active, insert: true, setParent: true }); } catch {} }
+        let reused = false;
+        if (!tab && tabFree()) { GM_setValue(NEXT, { id, at: Date.now() }); tab = driverTab; reused = true; }
+        const startedAt = Date.now();
+        if (!tab) { try { tab = GM_openInTab(url, { active, insert: true, setParent: true }); driverTab = tab; } catch {} }
         let done = false; let listener = null; let lastSeen = Date.now();
         const finish = (fn, v) => {
           if (done) return; done = true;
@@ -609,7 +618,8 @@
           try { if (listener != null) GM_removeValueChangeListener(listener); } catch {}
           try { GM_deleteValue(RES(id)); GM_deleteValue(JOB(id)); } catch {}
           const p = GM_getValue(PENDING, null); if (p?.id === id) GM_setValue(PENDING, null);
-          try { if (!popup && !(v && v.state === 'need_login')) tab?.close?.(); } catch {} // своё окно студия закроет сама, после всех локалей
+          // Вкладку не закрываем сразу: если следом идёт ещё тест — он уйдёт в неё же. Без новых тестов — закроется через 12 с.
+          if (!popup && !(v && v.state === 'need_login')) { clearTimeout(closeTimer); closeTimer = setTimeout(() => { try { driverTab?.close?.(); } catch {} driverTab = null; }, 12000); }
           fn(v);
         };
         const onRes = (r) => {
@@ -629,6 +639,8 @@
         try { listener = GM_addValueChangeListener(RES(id), (_k, _o, v) => onRes(v)); } catch {}
         const watch = setInterval(() => {
           const r = GM_getValue(RES(id), null);
+          // Старая вкладка не взяла тест за 20 с — открываем новую.
+          if (reused && !r && Date.now() - startedAt > 20000) { reused = false; try { tab = GM_openInTab(url, { active, insert: true, setParent: true }); driverTab = tab; } catch {} }
           if (r && r.at && r.at > lastSeen - 1) onRes(r);
           const quiet = Date.now() - lastSeen;
           const st = r?.state;
@@ -686,7 +698,19 @@
     const job = GM_getValue(JOB(jobId), null);
     if (!job) return;
     const lockKey = `retkit.mg.lock.${jobId}`;
-    const report = (state, extra = {}) => GM_setValue(RES(jobId), { state, at: Date.now(), job: jobId, ...extra });
+    let free = false;
+    const report = (state, extra = {}) => { free = state === 'done' || state === 'error'; GM_setValue(RES(jobId), { state, at: Date.now(), job: jobId, ...extra }); };
+    // Пульс вкладки и следующий тест: работа сделана — берём новую из той же вкладки.
+    const startPulse = () => setInterval(() => {
+      try { GM_setValue(ALIVE, { at: Date.now(), free }); } catch {}
+      if (!free) return;
+      const nx = GM_getValue(NEXT, null);
+      if (nx && nx.id !== jobId && Date.now() - nx.at < 60000) {
+        GM_setValue(NEXT, null);
+        if (location.pathname + location.search === '/inspect/email-testing/new-test?testType=html') { location.hash = `retkit-mg=${nx.id}`; location.reload(); }
+        else location.href = `${NEW_TEST}#retkit-mg=${nx.id}`;
+      }
+    }, 1000);
     // «Теневая» работа: в фоновой вкладке браузер (особенно Arc) тормозит отрисовку, и Mailgun не догружает скриншоты.
     // Только в вкладке нашего задания говорим странице «ты видна» и даём ей кадры отрисовки без экрана.
     const realHidden = () => { try { return Object.getOwnPropertyDescriptor(Document.prototype, 'hidden').get.call(doc); } catch { return false; } };
@@ -751,6 +775,7 @@
         report('need_login', { note: 'Войдите в Mailgun в этой вкладке — тест продолжится сам' });
         return;
       }
+      startPulse();
       // Залогинены, но не на нужной странице (после входа Mailgun ведёт на дашборд) — идём сами.
       // Окно «догрузить»: открыт уже готовый тест — только собираем скриншоты, новый тест не создаём.
       if (/\/test-results\/\w+/.test(location.pathname)) {
@@ -2123,7 +2148,7 @@
     };
   }
 
-  const VERSION = '0.27.1';
+  const VERSION = '0.27.2';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -3490,6 +3515,7 @@
       // Номер последней обработанной команды переживает переход на другое письмо:
       // команды, пришедшие во время перезагрузки, не теряются.
       try { after = Number(sessionStorage.getItem(AFTER_KEY) || 0); started = after > 0; } catch {}
+      let fails = 0;
       for (;;) {
         try {
           const url = `${MAILBOX}/poll?to=ucc&after=${after}&wait=${started ? 25000 : 0}`;
@@ -3502,8 +3528,11 @@
             if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: VERSION }).catch(() => {}); continue; }
             await handle(m);
           }
+          fails = 0;
         } catch {
-          await new Promise((r) => setTimeout(r, 5000));
+          // Мост RetKit не запущен — стучимся всё реже (5 с → 1 мин), чтобы не засорять консоль.
+          fails += 1;
+          await new Promise((r) => setTimeout(r, Math.min(60000, 5000 * 2 ** Math.min(fails - 1, 4))));
         }
       }
     }

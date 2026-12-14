@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.27.1
+// @version      0.27.2
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -322,7 +322,7 @@
     };
   }
 
-  const VERSION = '0.27.1';
+  const VERSION = '0.27.2';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1689,6 +1689,7 @@
       // Номер последней обработанной команды переживает переход на другое письмо:
       // команды, пришедшие во время перезагрузки, не теряются.
       try { after = Number(sessionStorage.getItem(AFTER_KEY) || 0); started = after > 0; } catch {}
+      let fails = 0;
       for (;;) {
         try {
           const url = `${MAILBOX}/poll?to=ucc&after=${after}&wait=${started ? 25000 : 0}`;
@@ -1701,8 +1702,11 @@
             if (m.type === 'status') { await mbPost('claude', { type: 'status', cmd: m.id, url: location.href, templateId: templateId(), version: VERSION }).catch(() => {}); continue; }
             await handle(m);
           }
+          fails = 0;
         } catch {
-          await new Promise((r) => setTimeout(r, 5000));
+          // Мост RetKit не запущен — стучимся всё реже (5 с → 1 мин), чтобы не засорять консоль.
+          fails += 1;
+          await new Promise((r) => setTimeout(r, Math.min(60000, 5000 * 2 ** Math.min(fails - 1, 4))));
         }
       }
     }

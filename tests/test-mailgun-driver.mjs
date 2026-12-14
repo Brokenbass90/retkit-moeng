@@ -68,6 +68,22 @@ function sandbox(host, { hash = '', bodyText = '', password = false, store = new
   assert.ok(!s.store.has(`retkit.mg.job.${id}`), 'задание удалено — у нас ничего не хранится');
 }
 
+// 2б. Серия тестов идёт в одной вкладке: свободная живая вкладка получает следующий тест через NEXT, новая не открывается.
+{
+  const s = sandbox('localhost:3000');
+  const p1 = s.win.RetKitMailgun.run({ name: 'a', subject: 's', html: '<p>1</p>', clients: [] });
+  const id1 = s.opened[0].url.match(/retkit-mg=(\w+)/)[1];
+  s.store.set(`retkit.mg.res.${id1}`, { state: 'done', at: Date.now(), shots: [] });
+  await p1;
+  s.store.set('retkit.mg.alive', { at: Date.now(), free: true });
+  const p2 = s.win.RetKitMailgun.run({ name: 'b', subject: 's', html: '<p>2</p>', clients: [] });
+  assert.equal(s.opened.length, 1, 'вторая вкладка не открывалась');
+  const nx = s.store.get('retkit.mg.next');
+  assert.ok(nx && nx.id, 'тест передан в живую вкладку');
+  s.store.set(`retkit.mg.res.${nx.id}`, { state: 'done', at: Date.now(), shots: [] });
+  await p2;
+}
+
 // 3. Вкладка Mailgun на странице входа сообщает need_login и ничего не делает.
 {
   const store = new Map([['retkit.mg.job.abc', { id: 'abc', kind: 'test', html: '<p/>' }]]);

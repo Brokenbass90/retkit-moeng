@@ -523,13 +523,17 @@
     const saveAfter = (v) => { try { root.sessionStorage.setItem(AFTER_KEY, String(v)); } catch {} };
     async function loop() {
       try { after = Number(root.sessionStorage.getItem(AFTER_KEY) || 0); started = after > 0; } catch {}
+      let fails = 0;
       for (;;) {
         try {
           const data = await root.fetch(`${MAILBOX}/poll?to=mo&after=${after}&wait=${started ? 25000 : 0}`).then((r) => r.json());
+          fails = 0;
           if (!started || (data.lastId || 0) < after) { after = data.lastId || 0; saveAfter(after); started = true; continue; }
           for (const m of data.messages || []) { after = Math.max(after, m.id); saveAfter(after); if (m.from === 'claude') await handle(m); }
         } catch {
-          await wait(5000);
+          // Мост RetKit не запущен — реже (5 с → 1 мин), чтобы не засорять консоль.
+          fails += 1;
+          await wait(Math.min(60000, 5000 * 2 ** Math.min(fails - 1, 4)));
         }
       }
     }
