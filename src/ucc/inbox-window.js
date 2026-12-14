@@ -496,4 +496,4 @@
   }
 
   root.RetKitInboxTest = { open };
-})(typeof window !== 'undefined' ? window : globalThis);
+})(typeof unsafeWindow !== 'undefined' ? unsafeWindow : typeof window !== 'undefined' ? window : globalThis); // в Tampermonkey — окно страницы (его видят UCC, MoEngage и студия)
