@@ -1,0 +1,245 @@
+/*
+ * mailgun-driver.js — инбокс-тесты через ВХОД человека в его Mailgun (без API-ключа).
+ *
+ * Как это работает:
+ *  • На наших страницах (студия, UCC, MoEngage) модуль кладёт в страницу объект
+ *    window.RetKitMailgun = { version, status(), run(job, onUpdate), login() }.
+ *  • status()/run() открывают фоновую вкладку app.mailgun.com. Там этот же модуль
+ *    делает то же, что человек руками: New test → From HTML → клиенты (Custom, только
+ *    на этот тест) → тема + код письма → «Test email» → ждёт скриншоты → отдаёт их назад.
+ *  • Вкладки общаются через хранилище Tampermonkey (GM_setValue / GM_addValueChangeListener).
+ *  • Пароль, cookie и токены Mailgun модуль не читает и никуда не передаёт: только
+ *    кнопки и поля обычной страницы, как у человека.
+ *  • У нас ничего не хранится: результат забирается и ключи удаляются.
+ */
+(function () {
+  'use strict';
+  const PW = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const HAS_GM = typeof GM_setValue === 'function' && typeof GM_getValue === 'function';
+  const MG_HOST = 'app.mailgun.com';
+  const NEW_TEST = `https://${MG_HOST}/inspect/email-testing/new-test?testType=html`;
+  const PENDING = 'retkit.mg.pending';
+  const JOB = (id) => `retkit.mg.job.${id}`;
+  const RES = (id) => `retkit.mg.res.${id}`;
+  const SHOT_W = 640;
+
+  // ─── чистые помощники (их проверяют тесты) ───────────────────────────────
+  const num = (s) => { const n = Number(String(s || '').replace(/[\s  ,.]/g, '')); return Number.isFinite(n) ? n : null; };
+  function parseQuota(text) {
+    const t = String(text || '');
+    const left = t.match(/You have\s+([\d\s  ,.]+?)\s+email previews? remaining/i);
+    const used = t.match(/You['’]ve used\s+([\d\s  ,.]+?)\s+of\s+([\d\s  ,.]+?)\s+email previews/i);
+    const price = t.match(/charged at\s+([\d]+(?:[.,]\d+)?)\s*\$|charged at\s+\$\s*([\d]+(?:[.,]\d+)?)/i);
+    const out = {};
+    if (left) out.left = num(left[1]);
+    if (used) { out.used = num(used[1]); out.total = num(used[2]); if (out.left == null && out.total != null) out.left = out.total - out.used; }
+    if (price) out.overage = Number(String(price[1] || price[2]).replace(',', '.'));
+    return out;
+  }
+  // Клиент — по коду Mailgun (android12_gmailapp_pixel6_dm…); без кода — по названию и ОС.
+  const clientKey = (c) => (c.id ? String(c.id) : `${String(c.name || '').trim()}|${String(c.os || '').trim()}`).toLowerCase();
+  const isDark = (c) => /dark mode/i.test(c.os || '');
+  // По умолчанию 5 превью на язык: Gmail iPhone, Outlook 365, Apple Mail (Mac), почта iPhone + Gmail в тёмной теме.
+  const DEFAULTS = [/^gmail app iphone/i, /^outlook (microsoft|office) 365/i, /^apple mail/i, /^iphone 1\d$/i, /^gmail app pixel/i];
+  function pickDefaults(clients) {
+    const out = [];
+    for (const re of DEFAULTS) {
+      const light = clients.find((c) => re.test(c.name) && !isDark(c) && !out.includes(c));
+      if (light) out.push(light);
+      if (out.length >= 4) break;
+    }
+    const dark = clients.find((c) => /^gmail app/i.test(c.name) && isDark(c));
+    if (dark) out.push(dark);
+    return out.map(clientKey);
+  }
+
+  // ─── наша сторона: студия / UCC / MoEngage ───────────────────────────────
+  function caller() {
+    if (!HAS_GM || PW.RetKitMailgun?.version) return;
+    const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    function start(kind, payload, onUpdate, { timeoutMs = 12 * 60 * 1000, active = false } = {}) {
+      return new Promise((resolve, reject) => {
+        const id = uid();
+        GM_setValue(JOB(id), { id, kind, ...payload, at: Date.now() });
+        GM_setValue(PENDING, { id, at: Date.now() });
+        let tab = null;
+        try { tab = GM_openInTab(`${NEW_TEST}#retkit-mg=${id}`, { active, insert: true, setParent: true }); } catch {}
+        let done = false; let listener = null; let lastSeen = Date.now();
+        const finish = (fn, v) => {
+          if (done) return; done = true;
+          clearInterval(watch);
+          try { if (listener != null) GM_removeValueChangeListener(listener); } catch {}
+          try { GM_deleteValue(RES(id)); GM_deleteValue(JOB(id)); } catch {}
+          const p = GM_getValue(PENDING, null); if (p?.id === id) GM_setValue(PENDING, null);
+          try { if (!(v && v.state === 'need_login')) tab?.close?.(); } catch {}
+          fn(v);
+        };
+        const onRes = (r) => {
+          if (!r) return;
+          lastSeen = Date.now();
+          try { onUpdate?.(r); } catch {}
+          if (r.state === 'done') finish(resolve, r);
+          else if (r.state === 'error') finish(reject, Object.assign(new Error(r.error || 'Mailgun: ошибка'), { result: r }));
+          else if (r.state === 'need_login') {
+            // Вкладку не закрываем: человек входит в неё, после входа работа продолжится сама.
+            try { tab?.focus?.(); } catch {}
+          }
+        };
+        try { listener = GM_addValueChangeListener(RES(id), (_k, _o, v) => onRes(v)); } catch {}
+        const watch = setInterval(() => {
+          const r = GM_getValue(RES(id), null);
+          if (r && r.at && r.at > lastSeen - 1) onRes(r);
+          const quiet = Date.now() - lastSeen;
+          const st = r?.state;
+          if (st !== 'need_login' && quiet > timeoutMs) finish(reject, new Error('Mailgun не ответил вовремя — откройте вкладку Mailgun и проверьте, что вы вошли'));
+          if (tab && tab.closed && !done) finish(reject, new Error('Вкладку Mailgun закрыли — тест остановлен'));
+        }, 1500);
+      });
+    }
+    PW.RetKitMailgun = {
+      version: 1,
+      pickDefaults,
+      clientKey,
+      // Остаток превью и список клиентов. Ничего не создаёт.
+      status: (onUpdate) => start('status', {}, onUpdate, { timeoutMs: 90 * 1000 }),
+      // job = { name, subject, html, clients: [{name, os}] } → { shots:[{name, os, data}], testUrl, quota }
+      run: (job, onUpdate) => start('test', { name: job.name, subject: job.subject, html: job.html, clients: job.clients }, onUpdate),
+      login: () => { try { GM_openInTab(`https://${MG_HOST}/inspect/email-testing`, { active: true }); } catch { PW.open(`https://${MG_HOST}/inspect/email-testing`, '_blank'); } },
+    };
+    try { PW.dispatchEvent(new PW.CustomEvent('retkit:mailgun-ready')); } catch {}
+  }
+
+  // ─── сторона Mailgun: делаем руками человека ─────────────────────────────
+  function driver() {
+    if (!HAS_GM) return;
+    const doc = document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const text = () => doc.body?.innerText || '';
+    async function until(fn, ms = 20000, step = 250) {
+      const end = Date.now() + ms;
+      for (;;) { let v; try { v = fn(); } catch { v = null; } if (v) return v; if (Date.now() > end) return null; await sleep(step); }
+    }
+    const visible = (el) => !!el && el.getClientRects().length > 0;
+    const byText = (sel, re) => [...doc.querySelectorAll(sel)].find((el) => visible(el) && re.test((el.textContent || '').trim()));
+    function setValue(el, value) {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const loginPage = () => /\/(login|sign-?in|sessions\/new|auth)/i.test(location.pathname) || !!doc.querySelector('input[type=password]');
+
+    let jobId = (location.hash.match(/retkit-mg=([\w]+)/) || [])[1];
+    if (!jobId) {
+      const p = GM_getValue(PENDING, null);
+      if (p && Date.now() - p.at < 20 * 60 * 1000 && !GM_getValue(RES(p.id), null)?.state?.match(/done|error/)) jobId = p.id;
+    }
+    if (!jobId) return;
+    const job = GM_getValue(JOB(jobId), null);
+    if (!job) return;
+    const lockKey = `retkit.mg.lock.${jobId}`;
+    const report = (state, extra = {}) => GM_setValue(RES(jobId), { state, at: Date.now(), ...extra });
+
+    (async () => {
+      await sleep(800);
+      if (loginPage()) {
+        report('need_login', { note: 'Войдите в Mailgun в этой вкладке — тест продолжится сам' });
+        return;
+      }
+      // Залогинены, но не на нужной странице (после входа Mailgun ведёт на дашборд) — идём сами.
+      if (!/\/inspect\/email-testing\/new-test/.test(location.pathname)) { location.href = `${NEW_TEST}#retkit-mg=${jobId}`; return; }
+      const lock = GM_getValue(lockKey, 0);
+      if (lock && Date.now() - lock < 60 * 1000) return; // эту работу уже делает другая вкладка
+      GM_setValue(lockKey, Date.now());
+      try {
+        report('opening');
+        const nameInput = await until(() => [...doc.querySelectorAll('input[type=text]')].find((i) => /test name/i.test(i.closest('div')?.parentElement?.textContent || '') && visible(i)), 30000);
+        if (!nameInput) { if (loginPage()) return report('need_login'); throw new Error('не нашёл форму New test — возможно, Mailgun обновил страницу'); }
+        const quota = parseQuota(text());
+        // Список клиентов: Manage → Custom (выбор «только на этот тест», в профили не сохраняется).
+        const manage = await until(() => byText('button', /^Manage$/));
+        if (!manage) throw new Error('не нашёл кнопку Manage');
+        manage.click();
+        const custom = await until(() => byText('div,span,button,[role=tab]', /^Custom( Selection)?$/));
+        if (!custom) throw new Error('не нашёл вкладку Custom');
+        custom.click();
+        await until(() => doc.querySelectorAll('input[type=checkbox]').length > 5, 10000);
+        // Чекбокс клиента: id = «<название>-<код клиента Mailgun>», подпись — label[for=id], ОС — строка под ней.
+        const boxes = () => [...doc.querySelectorAll('input[type=checkbox][id]')].filter((cb) => !/-select-all$/.test(cb.id)).map((cb) => {
+          const name = (doc.querySelector(`label[for="${CSS.escape(cb.id)}"]`)?.textContent || '').trim();
+          const id = name && cb.id.startsWith(`${name}-`) ? cb.id.slice(name.length + 1) : '';
+          const os = (cb.parentElement?.parentElement?.textContent || '').trim().replace(name, '').trim();
+          return { cb, id, name, os };
+        }).filter((x) => x.id && x.name);
+        const catalog = boxes().map(({ id, name, os }) => ({ id, name, os }));
+        if (job.kind === 'status') {
+          byText('button', /^Cancel$/)?.click();
+          return report('done', { quota, clients: catalog });
+        }
+        // Тест: снимаем всё и отмечаем выбранных.
+        byText('button,a,span', /^Clear all$/)?.click();
+        await sleep(300);
+        const want = new Set((job.clients || []).map(clientKey));
+        let ticked = 0;
+        for (const b of boxes()) {
+          const on = want.has(clientKey(b));
+          if (on !== b.cb.checked) { b.cb.scrollIntoView({ block: 'center' }); b.cb.click(); await sleep(60); }
+          if (on) ticked += 1;
+        }
+        if (!ticked) throw new Error('ни один из выбранных клиентов не найден в Mailgun');
+        const apply = await until(() => { const b = byText('button', /^Apply to test$/); return b && !b.disabled ? b : null; }, 5000);
+        if (!apply) throw new Error('кнопка «Apply to test» не активна');
+        apply.click();
+        await sleep(400);
+        setValue(nameInput, String(job.name || 'RetKit test').slice(0, 120));
+        const cont = await until(() => byText('button', /^Continue$/));
+        cont?.click();
+        const subj = await until(() => doc.querySelector('input[placeholder="Add subject line"]'));
+        if (!subj) throw new Error('не открылся шаг Test content');
+        setValue(subj, String(job.subject || job.name || 'RetKit test').slice(0, 200));
+        const ed = await until(() => doc.querySelector('.cm-content'));
+        if (!ed) throw new Error('не нашёл редактор кода');
+        ed.focus();
+        const dt = new DataTransfer(); dt.setData('text/plain', String(job.html || ''));
+        ed.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        const go = await until(() => { const b = byText('button', /^Test email$/); return b && !b.disabled ? b : null; }, 8000);
+        if (!go) throw new Error('кнопка «Test email» не активна — Mailgun не принял код письма');
+        report('running', { quota, ticked });
+        go.click();
+        const resUrl = await until(() => (/\/test-results\/\w+/.test(location.pathname) ? location.href.split('?')[0] : null), 60000);
+        if (!resUrl) throw new Error('Mailgun не открыл результат теста');
+        report('rendering', { quota, ticked, testUrl: resUrl });
+        byText('button', /^Full$/)?.click();
+        // Ждём, пока появятся все скриншоты (обычно 30–90 с).
+        const shotsReady = () => {
+          const imgs = [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50);
+          return imgs.length >= ticked ? imgs : null;
+        };
+        let imgs = await until(shotsReady, 6 * 60 * 1000, 1500);
+        if (!imgs) imgs = [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50);
+        await sleep(1500);
+        const shots = [];
+        for (const i of imgs) {
+          let card = i.parentElement;
+          for (let k = 0; k < 6 && card && !(card.textContent || '').includes(i.alt); k += 1) card = card.parentElement;
+          const os = (card?.textContent || '').replace(i.alt, '').trim().slice(0, 60);
+          const scale = Math.min(1, SHOT_W / i.naturalWidth);
+          const c = doc.createElement('canvas');
+          c.width = Math.round(i.naturalWidth * scale); c.height = Math.round(i.naturalHeight * scale);
+          c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+          shots.push({ name: i.alt, os, data: c.toDataURL('image/jpeg', 0.82) });
+          report('rendering', { quota, ticked, testUrl: resUrl, ready: shots.length });
+        }
+        const after = quota.left != null ? { ...quota, left: quota.left - ticked } : quota;
+        report('done', { quota: after, testUrl: resUrl, shots, missing: Math.max(0, ticked - shots.length) });
+      } catch (error) {
+        report('error', { error: String(error?.message || error) });
+      } finally {
+        GM_setValue(lockKey, 0);
+      }
+    })();
+  }
+
+  PW.__retkitMailgunHelpers = { parseQuota, pickDefaults, clientKey };
+  if (location.host === MG_HOST) driver(); else caller();
+})();

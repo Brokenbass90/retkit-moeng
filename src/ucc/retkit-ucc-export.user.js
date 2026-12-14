@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.25.1
+// @version      0.26.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -9,6 +9,7 @@
 // @match        http://localhost:3000/*
 // @match        http://127.0.0.1:3000/*
 // @match        https://retention-tool-kit-127e48dd48c6.herokuapp.com/*
+// @match        https://app.mailgun.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-ucc-export.user.js
 // @downloadURL  https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-ucc-export.user.js
 // @grant        GM_getValue
@@ -18,6 +19,8 @@
 // @grant        GM_deleteValue
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
+// @grant        GM_removeValueChangeListener
 // @connect      127.0.0.1
 // @connect      ucc.iqoption.com
 // @connect      ucc.int.iqoption.com
@@ -25,6 +28,8 @@
 // @sandbox      JavaScript
 // @run-at       document-idle
 // ==/UserScript==
+
+/* @include mailgun-driver.js — инбокс-тесты через вход в свой Mailgun (сборка вставляет src/ucc/mailgun-driver.js) */
 
 /* @include placeholder-qa.js — проверка плейсхолдеров (сборка вставляет сюда src/ucc/placeholder-qa.js) */
 
@@ -49,6 +54,7 @@
   // Под Tampermonkey с @grant страница — unsafeWindow; в тестах — обычный window.
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (W.__retkitUccExport) return;
+  if (location.host === 'app.mailgun.com') return; // там работает только mailgun-driver.js
   const IS_UCC = /(^|\.)ucc(\.int)?\.iqoption\.com$/.test(location.host);
   // Студия RetKit (Retention Future) на своей машине: «Код» → перенос локалей в UCC.
   const IS_STUDIO = /^(localhost|127\.0\.0\.1):3000$/.test(location.host) || /^retention-tool-kit[\w-]*\.herokuapp\.com$/.test(location.host);
@@ -314,7 +320,7 @@
     };
   }
 
-  const VERSION = '0.25.1';
+  const VERSION = '0.26.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
