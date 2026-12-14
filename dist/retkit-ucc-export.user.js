@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.26.4
+// @version      0.26.5
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -144,7 +144,9 @@
       status: (onUpdate) => start('status', {}, onUpdate, { timeoutMs: 90 * 1000 }).then((r) => { GM_setValue(CATALOG, { clients: r.clients, quota: r.quota, at: Date.now() }); return r; }),
       // job = { name, subject, html, clients: [{name, os}] } → { shots:[{name, os, data}], testUrl, quota }
       // Тест — на переднем плане: скриншоты Mailgun догружает только в видимой вкладке. Закроется сама.
-      run: (job, onUpdate) => start('test', { name: job.name, subject: job.subject, html: job.html, clients: job.clients }, onUpdate, { active: true, popup: job.popup || null }),
+      run: (job, onUpdate) => start('test', { name: job.name, subject: job.subject, html: job.html, clients: job.clients }, onUpdate, { active: false, popup: job.popup || null }),
+      // «Догрузить в окне»: открыть готовый тест видимым окном (по клику), работа продолжится там же.
+      showResults: (testUrl, jobId) => { try { return PW.open(`${testUrl}#retkit-mg=${jobId}`, 'retkit-mailgun', 'popup,width=520,height=820,left=40,top=40'); } catch { return null; } },
       // Окно Mailgun открывается по клику человека (иначе браузер его заблокирует) — студия зовёт это сразу в обработчике кнопки.
       openWindow: () => { try { const w = PW.open('about:blank', 'retkit-mailgun', 'popup,width=520,height=820,left=40,top=40'); try { w.document.write('<p style="font:14px system-ui;padding:16px">Открываю Mailgun…</p>'); } catch {} return w; } catch { return null; } },
       cached: () => GM_getValue(CATALOG, null),
@@ -182,7 +184,64 @@
     const job = GM_getValue(JOB(jobId), null);
     if (!job) return;
     const lockKey = `retkit.mg.lock.${jobId}`;
-    const report = (state, extra = {}) => GM_setValue(RES(jobId), { state, at: Date.now(), ...extra });
+    const report = (state, extra = {}) => GM_setValue(RES(jobId), { state, at: Date.now(), job: jobId, ...extra });
+    // «Теневая» работа: в фоновой вкладке браузер (особенно Arc) тормозит отрисовку, и Mailgun не догружает скриншоты.
+    // Только в вкладке нашего задания говорим странице «ты видна» и даём ей кадры отрисовки без экрана.
+    const realHidden = () => { try { return Object.getOwnPropertyDescriptor(Document.prototype, 'hidden').get.call(doc); } catch { return false; } };
+    try {
+      Object.defineProperty(doc, 'hidden', { get: () => false, configurable: true });
+      Object.defineProperty(doc, 'visibilityState', { get: () => 'visible', configurable: true });
+      doc.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true);
+      const rafReal = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (cb) => (realHidden() ? setTimeout(() => cb(performance.now()), 16) : rafReal(cb));
+      const IO = window.IntersectionObserver;
+      window.IntersectionObserver = class extends IO {
+        constructor(cb, opt) { super(cb, opt); this.__cb = cb; }
+        observe(el) { super.observe(el); if (realHidden()) setTimeout(() => { try { const r = el.getBoundingClientRect(); this.__cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: performance.now() }], this); } catch {} }, 50); }
+      };
+    } catch {}
+
+    async function collect(resUrl, quota, ticked) {
+    report('rendering', { quota, ticked, testUrl: resUrl });
+    byText('button', /^Full$/)?.click();
+    // Ждём, пока появятся все скриншоты (обычно 30–90 с).
+    // Сначала Mailgun показывает обрезанную миниатюру (~340 px), полный скриншот (~1080 px) догружает после «Full».
+    const isFull = (i) => i.complete && i.naturalWidth >= 600; // миниатюра Cropped — 340 px
+    const shotsReady = () => {
+      const fullBtn = byText('button', /^Full$/);
+      if (fullBtn && !/active|selected|primary/i.test(fullBtn.className) && fullBtn.getAttribute('aria-pressed') !== 'true') { try { fullBtn.click(); } catch {} }
+      const imgs = [...doc.querySelectorAll('main img[alt]')].filter(isFull);
+      return imgs.length >= ticked ? imgs : null;
+    };
+    // Скриншоты грузятся по мере появления карточек на экране: листаем их и просим показать вкладку, если она скрыта.
+    const t0 = Date.now();
+    const nudge = setInterval(() => {
+      // Скриншотов нет 90 с, а вкладка по-настоящему скрыта — студия предложит «Догрузить в окне» (тест уже создан, превью не тратятся).
+      if (realHidden() && Date.now() - t0 > 90 * 1000) report('need_focus', { quota, ticked, testUrl: resUrl });
+      else report('rendering', { quota, ticked, testUrl: resUrl, ready: [...doc.querySelectorAll('main img[alt]')].filter(isFull).length });
+      for (const card of doc.querySelectorAll('main img[alt], main [class*=pin]')) { try { card.scrollIntoView({ block: 'center' }); } catch {} }
+      try { window.scrollTo(0, 0); } catch {}
+    }, 4000);
+    let imgs = await until(shotsReady, 6 * 60 * 1000, 1500);
+    clearInterval(nudge);
+    if (!imgs) { const full = [...doc.querySelectorAll('main img[alt]')].filter(isFull); imgs = full.length ? full : [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50); }
+    await sleep(1500);
+    const shots = [];
+    for (const i of imgs) {
+      let card = i.parentElement;
+      for (let k = 0; k < 6 && card && !(card.textContent || '').includes(i.alt); k += 1) card = card.parentElement;
+      const os = (card?.textContent || '').replace(i.alt, '').trim().slice(0, 60);
+      const scale = Math.min(1, SHOT_W / i.naturalWidth);
+      const c = doc.createElement('canvas');
+      c.width = Math.round(i.naturalWidth * scale); c.height = Math.round(i.naturalHeight * scale);
+      c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+      shots.push({ name: i.alt, os, data: c.toDataURL('image/jpeg', 0.86) });
+      report('rendering', { quota, ticked, testUrl: resUrl, ready: shots.length });
+    }
+    const after = quota.left != null ? { ...quota, left: quota.left - ticked } : quota;
+    report('done', { quota: after, testUrl: resUrl, shots, missing: Math.max(0, ticked - shots.length) });
+    if (window.opener) setTimeout(() => { try { window.close(); } catch {} }, 800); // окно «догрузить» закрывается само
+    }
 
     (async () => {
       await sleep(800);
@@ -191,6 +250,12 @@
         return;
       }
       // Залогинены, но не на нужной странице (после входа Mailgun ведёт на дашборд) — идём сами.
+      // Окно «догрузить»: открыт уже готовый тест — только собираем скриншоты, новый тест не создаём.
+      if (/\/test-results\/\w+/.test(location.pathname)) {
+        const last = GM_getValue(RES(jobId), null) || {};
+        if (last.state === 'done') return;
+        return collect(location.href.split('?')[0].split('#')[0], last.quota || {}, (job.clients || []).length || 1).catch((e) => report('error', { error: String(e?.message || e) }));
+      }
       if (!/\/inspect\/email-testing\/new-test/.test(location.pathname)) { location.href = `${NEW_TEST}#retkit-mg=${jobId}`; return; }
       const lock = GM_getValue(lockKey, 0);
       if (lock && Date.now() - lock < 60 * 1000) return; // эту работу уже делает другая вкладка
@@ -252,42 +317,7 @@
         go.click();
         const resUrl = await until(() => (/\/test-results\/\w+/.test(location.pathname) ? location.href.split('?')[0] : null), 60000);
         if (!resUrl) throw new Error('Mailgun не открыл результат теста');
-        report('rendering', { quota, ticked, testUrl: resUrl });
-        byText('button', /^Full$/)?.click();
-        // Ждём, пока появятся все скриншоты (обычно 30–90 с).
-        // Сначала Mailgun показывает обрезанную миниатюру (~340 px), полный скриншот (~1080 px) догружает после «Full».
-        const isFull = (i) => i.complete && i.naturalWidth >= 600; // миниатюра Cropped — 340 px
-        const shotsReady = () => {
-          const fullBtn = byText('button', /^Full$/);
-          if (fullBtn && !/active|selected|primary/i.test(fullBtn.className) && fullBtn.getAttribute('aria-pressed') !== 'true') { try { fullBtn.click(); } catch {} }
-          const imgs = [...doc.querySelectorAll('main img[alt]')].filter(isFull);
-          return imgs.length >= ticked ? imgs : null;
-        };
-        // Скриншоты грузятся по мере появления карточек на экране: листаем их и просим показать вкладку, если она скрыта.
-        const nudge = setInterval(() => {
-          if (doc.hidden) report('need_focus', { quota, ticked, testUrl: resUrl });
-          else report('rendering', { quota, ticked, testUrl: resUrl, ready: [...doc.querySelectorAll('main img[alt]')].filter(isFull).length });
-          for (const card of doc.querySelectorAll('main img[alt], main [class*=pin]')) { try { card.scrollIntoView({ block: 'center' }); } catch {} }
-          try { window.scrollTo(0, 0); } catch {}
-        }, 4000);
-        let imgs = await until(shotsReady, 6 * 60 * 1000, 1500);
-        clearInterval(nudge);
-        if (!imgs) { const full = [...doc.querySelectorAll('main img[alt]')].filter(isFull); imgs = full.length ? full : [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50); }
-        await sleep(1500);
-        const shots = [];
-        for (const i of imgs) {
-          let card = i.parentElement;
-          for (let k = 0; k < 6 && card && !(card.textContent || '').includes(i.alt); k += 1) card = card.parentElement;
-          const os = (card?.textContent || '').replace(i.alt, '').trim().slice(0, 60);
-          const scale = Math.min(1, SHOT_W / i.naturalWidth);
-          const c = doc.createElement('canvas');
-          c.width = Math.round(i.naturalWidth * scale); c.height = Math.round(i.naturalHeight * scale);
-          c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
-          shots.push({ name: i.alt, os, data: c.toDataURL('image/jpeg', 0.86) });
-          report('rendering', { quota, ticked, testUrl: resUrl, ready: shots.length });
-        }
-        const after = quota.left != null ? { ...quota, left: quota.left - ticked } : quota;
-        report('done', { quota: after, testUrl: resUrl, shots, missing: Math.max(0, ticked - shots.length) });
+        await collect(resUrl, quota, ticked);
       } catch (error) {
         report('error', { error: String(error?.message || error) });
       } finally {
@@ -1576,7 +1606,7 @@
     };
   }
 
-  const VERSION = '0.26.4';
+  const VERSION = '0.26.5';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
