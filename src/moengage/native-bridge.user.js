@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.12.5
+// @version      0.13.0
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @require      https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/src/retkit-moengage.user.js
@@ -668,6 +668,7 @@
     doctorPopover: 'retkit-mo-doctor-popover',
     rtlButton: 'retkit-mo-rtl-button',
     testButton: 'retkit-mo-test-button',
+    inboxButton: 'retkit-mo-inbox-button',
     originalButton: 'retkit-mo-original-button',
     uccButton: 'retkit-mo-ucc-button',
     originalPopover: 'retkit-mo-original-popover',
@@ -1105,7 +1106,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.12.5');
+    setTextContentIfChanged(version, 'v0.13.0');
     return true;
   }
 
@@ -1118,6 +1119,41 @@
     if (title) button.title = title;
     button.addEventListener('click', handler);
     return button;
+  }
+
+  // Инбокс-тест: окно из RetKit UCC Export (window.RetKitInboxTest, вход в свой Mailgun).
+  // Локали читаются только при запуске теста (как у AI: досохранить → переключить → прочитать → вернуть).
+  function readSubjectNow() {
+    try { const native = findNativeSubjectInput(); return native ? readNativeValue(native) : (document.getElementById(IDS.subjectInput)?.value || ''); } catch { return ''; }
+  }
+  async function openInboxTest() {
+    const box = window.RetKitInboxTest;
+    if (!box?.open) { window.alert('Инбокс-тест: нужен RetKit UCC Export 0.27+ в Tampermonkey (установите или обновите его и перезагрузите страницу).'); return; }
+    const active = getActiveLocale();
+    const subject = readSubjectNow();
+    box.open({
+      title: subject || 'MoEngage',
+      current: active,
+      loginOnly: true,
+      getLocales: async () => {
+        try { await discoverNativeLocalesDeep(); } catch {}
+        const list = discoverNativeLocales();
+        return (list.length ? list : [active]).filter(Boolean).map((code) => ({
+          code,
+          subject,
+          load: async () => {
+            const now = getActiveLocale();
+            if (displayLocale(code) === now) return { html: getOverlayEditor()?.getValue?.() || '', subject: readSubjectNow() };
+            const flush = await Promise.resolve(root.__RetKitMoEngageCore?.flushBeforeLocaleSwitch?.() || { ok: true });
+            if (flush && flush.ok === false) throw new Error(`не удалось досохранить ${now}: ${flush.reason || 'неизвестно'}`);
+            try {
+              const read = await readNativeLocaleHtmlSettled(code);
+              return { html: String(read?.html || ''), subject: readSubjectNow() };
+            } finally { if (now) await switchNativeLocale(now); }
+          },
+        }));
+      },
+    });
   }
 
   function closeBridgePopovers(except = '') {
@@ -4490,6 +4526,10 @@
       const button = makeToolbarButton(IDS.testButton, 'Send test', handOffNativeTestCampaign, 'Open the native MoEngage Test Campaign form');
       bar.insertBefore(button, statusEl || bar.querySelector('.rk-spacer'));
     }
+    if (!document.getElementById(IDS.inboxButton)) {
+      const button = makeToolbarButton(IDS.inboxButton, '📨 Inbox test', openInboxTest, 'Скриншоты письма в Gmail, Outlook, Apple Mail… (Mailgun Inspect, ваш вход). Нужен RetKit UCC Export 0.27+');
+      bar.insertBefore(button, statusEl || bar.querySelector('.rk-spacer'));
+    }
     if (!document.getElementById(IDS.doctorButton)) {
       const button = makeToolbarButton(IDS.doctorButton, '', renderDoctorPopover, 'Doctor — проверка всех мест MoEngage, с которыми работает RetKit');
       const dot = document.createElement('span');
@@ -4863,7 +4903,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.12.5' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.0' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4889,7 +4929,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.12.5 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.0 loaded');
   }
 
   bootBridge();

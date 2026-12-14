@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.26.5
+// @version      0.27.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -28,6 +28,8 @@
 // @sandbox      JavaScript
 // @run-at       document-idle
 // ==/UserScript==
+
+/* @include inbox-window.js — окно инбокс-тестов (тот же модуль, что public/inbox-test.js студии) */
 
 /* @include mailgun-driver.js — инбокс-тесты через вход в свой Mailgun (сборка вставляет src/ucc/mailgun-driver.js) */
 
@@ -320,7 +322,7 @@
     };
   }
 
-  const VERSION = '0.26.5';
+  const VERSION = '0.27.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1307,6 +1309,20 @@
     }
     try { W.__retkitUccSendTest = { sendTestViaSandbox, openSendTest, ensureSandbox }; } catch {}
 
+    // Инбокс-тест: окно из inbox-window.js, Mailgun — через вход человека (mailgun-driver.js).
+    function openInbox({ title, current, mode, getLocales, modes }) {
+      if (!W.RetKitInboxTest) { W.alert?.('RetKit: модуль инбокс-тестов не загрузился — переустановите RetKit UCC Export'); return; }
+      W.RetKitInboxTest.open({
+        title, current, mode, getLocales, loginOnly: true,
+        modes: modes || [
+          { id: 'filled', label: 'Тестовые данные', hint: 'Плейсхолдеры заполнены тестовыми значениями — как увидит пользователь' },
+          { id: 'empty', label: 'Пустые', hint: 'Плейсхолдеры пустые — не развалится ли письмо без данных' },
+          { id: 'raw', label: 'Как в коде', hint: 'Без подстановки — видны {{плейсхолдеры}}' },
+        ],
+      });
+    }
+    try { W.__retkitOpenInbox = openInbox; } catch {}
+
     async function openQA() {
       const QA = qaModule();
       if (!QA) { W.alert?.('RetKit: модуль проверки не загрузился — переустановите RetKit UCC Export'); return; }
@@ -1323,6 +1339,7 @@
         contracts: gm.get(QA_CONTRACTS, {}) || {},
         onSaveContracts: (changed) => gm.set(QA_CONTRACTS, { ...(gm.get(QA_CONTRACTS, {}) || {}), ...changed }),
         onSendTest: (payload) => openSendTest(payload, mail),
+        onInboxTest: (p) => openInbox({ title: mail.name, current: p.current, mode: p.mode, getLocales: async (mode) => p.getLocales(mode) }),
         onClose: closeSendTest, // закрыли проверку — закрывается и окно отправки
         onExport: (report) => {
           const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));

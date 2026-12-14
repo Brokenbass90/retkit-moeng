@@ -716,6 +716,21 @@
           });
         }));
       }
+      if (o.onInboxTest) {
+        const ib = btn('📨 Инбокс-тест', () => {
+          // Как письмо выглядит в Gmail, Outlook, Apple Mail… Плейсхолдеры — в выбранном режиме (переключается в окне теста).
+          const base = { registry, contract, sections: state.sections, values: state.values };
+          o.onInboxTest({
+            current: state.code,
+            mode: state.mode === 'empty' ? 'empty' : 'filled',
+            getLocales: (mode) => locales.filter((l) => l.html.trim()).map((l) => (mode === 'raw'
+              ? { code: l.code, subject: l.subject, html: l.html }
+              : { code: l.code, subject: subjectClean(l.subject, { ...base, mode }), html: renderClean(l.html, { ...base, mode }) })),
+          });
+        });
+        ib.title = 'Скриншоты письма в почтовых клиентах (Mailgun Inspect, ваш вход)';
+        head.append(ib);
+      }
       head.append(btn('✕', close));
     }
     function paintSide() {
