@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.25.0
+// @version      0.25.1
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -21,6 +21,7 @@
 // @connect      127.0.0.1
 // @connect      ucc.iqoption.com
 // @connect      ucc.int.iqoption.com
+// @connect      raw.githubusercontent.com
 // @sandbox      JavaScript
 // @run-at       document-idle
 // ==/UserScript==
@@ -1299,7 +1300,7 @@
     };
   }
 
-  const VERSION = '0.25.0';
+  const VERSION = '0.25.1';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -2685,6 +2686,78 @@
     mbPost('claude', { type: 'ready', url: location.href, templateId: templateId(), version: VERSION }).catch(() => {});
     loop();
   }
+
+  // ─── «Вышла новая версия» ─────────────────────────────────────────────────
+  // Tampermonkey сам обновляет скрипты раз в сутки. Чтобы после пуша в main не ждать:
+  // раз в 30 мин сверяем версии на GitHub с установленными и показываем плашку
+  // «Обновить» — один клик открывает установку Tampermonkey (там «Обновить»).
+  const RAW = 'https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/';
+  const SCRIPTS = [
+    { file: 'retkit-ucc-export.user.js', name: 'RetKit UCC Export', installed: () => VERSION },
+    { file: 'retkit-moengage.user.js', name: 'RetKit for MoEngage', installed: () => W.__RetKitMoEngageVersion || gm.get('retkit.mo.installed', '') },
+  ];
+  const newer = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b).split('.').map(Number); for (let i = 0; i < 3; i += 1) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+  function remoteVersion(file) {
+    const xhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : (typeof GM !== 'undefined' && GM.xmlHttpRequest);
+    if (!xhr) return Promise.resolve('');
+    return new Promise((resolve) => xhr({
+      method: 'GET', url: `${RAW}${file}?t=${now()}`, nocache: true, headers: { Range: 'bytes=0-1500' },
+      onload: (r) => resolve((String(r.responseText || '').match(/@version\s+(\d+\.\d+\.\d+)/) || [])[1] || ''),
+      onerror: () => resolve(''), ontimeout: () => resolve(''), timeout: 15000,
+    }));
+  }
+  async function checkUpdates() {
+    try {
+      if (W.__RetKitMoEngageVersion) gm.set('retkit.mo.installed', W.__RetKitMoEngageVersion);
+      const hidden = gm.get('retkit.update.hidden', {}) || {};
+      const found = [];
+      for (const s of SCRIPTS) {
+        const have = s.installed();
+        if (!have) continue; // скрипт не установлен в этом браузере — не навязываем
+        const latest = await remoteVersion(s.file);
+        if (latest && newer(latest, have) && !(hidden[s.file] === latest && now() - (hidden.ts || 0) < 4 * 3600000)) found.push({ ...s, have, latest });
+      }
+      showUpdateBar(found);
+    } catch {}
+  }
+  function showUpdateBar(list) {
+    document.getElementById('retkit-update-bar')?.remove();
+    if (!list.length || !document.body) return;
+    const bar = document.createElement('div');
+    bar.id = 'retkit-update-bar';
+    bar.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483000;max-width:360px;padding:10px 12px;border-radius:12px;background:#0f1722;color:#e6edf7;border:1px solid #3b82f6;box-shadow:0 12px 30px rgba(0,0,0,.4);font:12px/1.45 system-ui,sans-serif';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-weight:700;margin-bottom:6px';
+    title.textContent = '⬆ Вышла новая версия RetKit';
+    bar.append(title);
+    for (const s of list) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:4px';
+      const t = document.createElement('span');
+      t.style.flex = '1';
+      t.textContent = `${s.name}: ${s.have} → ${s.latest}`;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Обновить';
+      b.style.cssText = 'padding:5px 10px;border-radius:7px;border:0;background:#2563eb;color:#fff;font:600 12px system-ui,sans-serif;cursor:pointer';
+      b.onclick = () => { W.open(`${RAW}${s.file}`, '_blank'); };
+      row.append(t, b);
+      bar.append(row);
+    }
+    const note = document.createElement('div');
+    note.style.cssText = 'margin-top:6px;color:#8b97ab';
+    note.textContent = 'Откроется Tampermonkey — нажмите «Обновить», потом обновите эту вкладку.';
+    const later = document.createElement('button');
+    later.type = 'button';
+    later.textContent = 'позже';
+    later.style.cssText = 'margin-left:6px;background:none;border:0;color:#8b97ab;text-decoration:underline;cursor:pointer;font:12px system-ui,sans-serif';
+    later.onclick = () => { const h = { ts: now() }; for (const s of list) h[s.file] = s.latest; gm.set('retkit.update.hidden', h); bar.remove(); };
+    note.append(later);
+    bar.append(note);
+    document.body.appendChild(bar);
+  }
+  try { W.__retkitUpdates = { checkUpdates, newer }; } catch {}
+  if (typeof sessionStorage !== 'undefined') { setTimeout(checkUpdates, 8000); setInterval(checkUpdates, 30 * 60000); }
 
   W.__retkitUccExport = { collect, filesFor, makeZip, exportZip, transferFor, applyFooter, summaryOf, MAP };
   if (IS_UCC) {

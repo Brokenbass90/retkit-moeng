@@ -13,6 +13,7 @@ export const VERSION_PATTERNS = [
   { file: 'src/core/retkit-moengage-core.user.js', re: /(<span class="rk-version">v)(\d+\.\d+\.\d+)(<\/span>)/ },
   { file: 'src/core/retkit-moengage-core.user.js', re: /(version: ')(\d+\.\d+\.\d+)(',\n\s+getHtml)/ },
   { file: 'src/core/retkit-moengage-core.user.js', re: /(MoEngage workspace v)(\d+\.\d+\.\d+)( loaded)/ },
+  { file: 'src/core/retkit-moengage-core.user.js', re: /(__RetKitMoEngageVersion = ')(\d+\.\d+\.\d+)(')/ },
   { file: 'src/ai/client/bridge-client.js', re: /(clientVersion: ')(\d+\.\d+\.\d+)(')/ },
   { file: 'src/moengage/native-bridge.user.js', re: /(\/\/ @version\s+)(\d+\.\d+\.\d+)()/ },
   { file: 'src/moengage/native-bridge.user.js', re: /(setTextContentIfChanged\(version, 'v)(\d+\.\d+\.\d+)('\))/ },

@@ -416,6 +416,14 @@ assert.ok(partial.lines.some((l) => l.includes('pt_PT') && l.includes('did not k
   assert.ok(!store[key].some((b) => /^копия от /.test(b.from)), 'копия самого отката не копится');
 }
 
+// 0.25.1: плашка «вышла новая версия» — сравнение версий и @connect к GitHub raw.
+{
+  const src = fs.readFileSync(new URL('../src/ucc/retkit-ucc-export.user.js', import.meta.url), 'utf8');
+  assert.match(src, /@connect\s+raw\.githubusercontent\.com/);
+  assert.match(src, /retkit-moeng\/main\/dist\//);
+  const core = fs.readFileSync(new URL('../src/core/retkit-moengage-core.user.js', import.meta.url), 'utf8');
+  assert.match(core, /__RetKitMoEngageVersion = '\d+\.\d+\.\d+'/);
+}
 // 0.24: «✉ Отправить тест» с данными — служебная копия письма в PROD создаётся сама (Replicate, POST …/copy),
 // тест — штатным POST …/test из неё. Само письмо не меняется.
 {
