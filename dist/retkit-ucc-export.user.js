@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.26.2
+// @version      0.26.3
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -137,6 +137,7 @@
     }
     PW.RetKitMailgun = {
       version: 1,
+      extVersion: (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '',
       pickDefaults,
       clientKey,
       // Остаток превью и список клиентов. Ничего не создаёт.
@@ -1571,7 +1572,7 @@
     };
   }
 
-  const VERSION = '0.26.2';
+  const VERSION = '0.26.3';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';

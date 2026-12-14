@@ -105,6 +105,7 @@
     }
     PW.RetKitMailgun = {
       version: 1,
+      extVersion: (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '',
       pickDefaults,
       clientKey,
       // Остаток превью и список клиентов. Ничего не создаёт.
