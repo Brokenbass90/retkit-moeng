@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.26.0
+// @version      0.26.1
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -54,6 +54,7 @@
   const JOB = (id) => `retkit.mg.job.${id}`;
   const RES = (id) => `retkit.mg.res.${id}`;
   const SHOT_W = 640;
+  const CATALOG = 'retkit.mg.catalog'; // список клиентов и остаток превью — чтобы окно открывалось сразу
 
   // ─── чистые помощники (их проверяют тесты) ───────────────────────────────
   const num = (s) => { const n = Number(String(s || '').replace(/[\s  ,.]/g, '')); return Number.isFinite(n) ? n : null; };
@@ -110,7 +111,10 @@
           if (!r) return;
           lastSeen = Date.now();
           try { onUpdate?.(r); } catch {}
-          if (r.state === 'done') finish(resolve, r);
+          if (r.state === 'done') {
+            if (kind === 'test' && r.quota) { const c = GM_getValue(CATALOG, null); if (c) GM_setValue(CATALOG, { ...c, quota: r.quota }); }
+            finish(resolve, r);
+          }
           else if (r.state === 'error') finish(reject, Object.assign(new Error(r.error || 'Mailgun: ошибка'), { result: r }));
           else if (r.state === 'need_login') {
             // Вкладку не закрываем: человек входит в неё, после входа работа продолжится сама.
@@ -133,9 +137,11 @@
       pickDefaults,
       clientKey,
       // Остаток превью и список клиентов. Ничего не создаёт.
-      status: (onUpdate) => start('status', {}, onUpdate, { timeoutMs: 90 * 1000 }),
+      status: (onUpdate) => start('status', {}, onUpdate, { timeoutMs: 90 * 1000 }).then((r) => { GM_setValue(CATALOG, { clients: r.clients, quota: r.quota, at: Date.now() }); return r; }),
       // job = { name, subject, html, clients: [{name, os}] } → { shots:[{name, os, data}], testUrl, quota }
-      run: (job, onUpdate) => start('test', { name: job.name, subject: job.subject, html: job.html, clients: job.clients }, onUpdate),
+      // Тест — на переднем плане: скриншоты Mailgun догружает только в видимой вкладке. Закроется сама.
+      run: (job, onUpdate) => start('test', { name: job.name, subject: job.subject, html: job.html, clients: job.clients }, onUpdate, { active: true }),
+      cached: () => GM_getValue(CATALOG, null),
       login: () => { try { GM_openInTab(`https://${MG_HOST}/inspect/email-testing`, { active: true }); } catch { PW.open(`https://${MG_HOST}/inspect/email-testing`, '_blank'); } },
     };
     try { PW.dispatchEvent(new PW.CustomEvent('retkit:mailgun-ready')); } catch {}
@@ -247,7 +253,15 @@
           const imgs = [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50);
           return imgs.length >= ticked ? imgs : null;
         };
+        // Скриншоты грузятся по мере появления карточек на экране: листаем их и просим показать вкладку, если она скрыта.
+        const nudge = setInterval(() => {
+          if (doc.hidden) report('need_focus', { quota, ticked, testUrl: resUrl });
+          else report('rendering', { quota, ticked, testUrl: resUrl, ready: [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50).length });
+          for (const card of doc.querySelectorAll('main img[alt], main [class*=pin]')) { try { card.scrollIntoView({ block: 'center' }); } catch {} }
+          try { window.scrollTo(0, 0); } catch {}
+        }, 4000);
         let imgs = await until(shotsReady, 6 * 60 * 1000, 1500);
+        clearInterval(nudge);
         if (!imgs) imgs = [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50);
         await sleep(1500);
         const shots = [];
@@ -1552,7 +1566,7 @@
     };
   }
 
-  const VERSION = '0.26.0';
+  const VERSION = '0.26.1';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
