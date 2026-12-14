@@ -21,7 +21,7 @@
   const PENDING = 'retkit.mg.pending';
   const JOB = (id) => `retkit.mg.job.${id}`;
   const RES = (id) => `retkit.mg.res.${id}`;
-  const SHOT_W = 640;
+  const SHOT_W = 1080; // полный скриншот Mailgun (Full) — всё письмо, без потери качества
   const CATALOG = 'retkit.mg.catalog'; // список клиентов и остаток превью — чтобы окно открывалось сразу
 
   // ─── чистые помощники (их проверяют тесты) ───────────────────────────────
@@ -223,20 +223,24 @@
         report('rendering', { quota, ticked, testUrl: resUrl });
         byText('button', /^Full$/)?.click();
         // Ждём, пока появятся все скриншоты (обычно 30–90 с).
+        // Сначала Mailgun показывает обрезанную миниатюру (~340 px), полный скриншот (~1080 px) догружает после «Full».
+        const isFull = (i) => i.complete && i.naturalWidth >= 600; // миниатюра Cropped — 340 px
         const shotsReady = () => {
-          const imgs = [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50);
+          const fullBtn = byText('button', /^Full$/);
+          if (fullBtn && !/active|selected|primary/i.test(fullBtn.className) && fullBtn.getAttribute('aria-pressed') !== 'true') { try { fullBtn.click(); } catch {} }
+          const imgs = [...doc.querySelectorAll('main img[alt]')].filter(isFull);
           return imgs.length >= ticked ? imgs : null;
         };
         // Скриншоты грузятся по мере появления карточек на экране: листаем их и просим показать вкладку, если она скрыта.
         const nudge = setInterval(() => {
           if (doc.hidden) report('need_focus', { quota, ticked, testUrl: resUrl });
-          else report('rendering', { quota, ticked, testUrl: resUrl, ready: [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50).length });
+          else report('rendering', { quota, ticked, testUrl: resUrl, ready: [...doc.querySelectorAll('main img[alt]')].filter(isFull).length });
           for (const card of doc.querySelectorAll('main img[alt], main [class*=pin]')) { try { card.scrollIntoView({ block: 'center' }); } catch {} }
           try { window.scrollTo(0, 0); } catch {}
         }, 4000);
         let imgs = await until(shotsReady, 6 * 60 * 1000, 1500);
         clearInterval(nudge);
-        if (!imgs) imgs = [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50);
+        if (!imgs) { const full = [...doc.querySelectorAll('main img[alt]')].filter(isFull); imgs = full.length ? full : [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50); }
         await sleep(1500);
         const shots = [];
         for (const i of imgs) {
@@ -247,7 +251,7 @@
           const c = doc.createElement('canvas');
           c.width = Math.round(i.naturalWidth * scale); c.height = Math.round(i.naturalHeight * scale);
           c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
-          shots.push({ name: i.alt, os, data: c.toDataURL('image/jpeg', 0.82) });
+          shots.push({ name: i.alt, os, data: c.toDataURL('image/jpeg', 0.86) });
           report('rendering', { quota, ticked, testUrl: resUrl, ready: shots.length });
         }
         const after = quota.left != null ? { ...quota, left: quota.left - ticked } : quota;
