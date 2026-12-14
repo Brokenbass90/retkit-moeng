@@ -58,13 +58,16 @@
   function caller() {
     if (!HAS_GM || PW.RetKitMailgun?.version) return;
     const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    function start(kind, payload, onUpdate, { timeoutMs = 12 * 60 * 1000, active = false } = {}) {
+    function start(kind, payload, onUpdate, { timeoutMs = 12 * 60 * 1000, active = false, popup = null } = {}) {
       return new Promise((resolve, reject) => {
         const id = uid();
         GM_setValue(JOB(id), { id, kind, ...payload, at: Date.now() });
         GM_setValue(PENDING, { id, at: Date.now() });
         let tab = null;
-        try { tab = GM_openInTab(`${NEW_TEST}#retkit-mg=${id}`, { active, insert: true, setParent: true }); } catch {}
+        const url = `${NEW_TEST}#retkit-mg=${id}`;
+        // Окно поверх страницы: видимое окно Mailgun рендерит скриншоты (скрытая вкладка — нет, особенно в Arc).
+        if (popup && !popup.closed) { try { popup.location.href = url; tab = popup; } catch {} }
+        if (!tab) { try { tab = GM_openInTab(url, { active, insert: true, setParent: true }); } catch {} }
         let done = false; let listener = null; let lastSeen = Date.now();
         const finish = (fn, v) => {
           if (done) return; done = true;
@@ -72,7 +75,7 @@
           try { if (listener != null) GM_removeValueChangeListener(listener); } catch {}
           try { GM_deleteValue(RES(id)); GM_deleteValue(JOB(id)); } catch {}
           const p = GM_getValue(PENDING, null); if (p?.id === id) GM_setValue(PENDING, null);
-          try { if (!(v && v.state === 'need_login')) tab?.close?.(); } catch {}
+          try { if (!popup && !(v && v.state === 'need_login')) tab?.close?.(); } catch {} // своё окно студия закроет сама, после всех локалей
           fn(v);
         };
         const onRes = (r) => {
@@ -108,7 +111,9 @@
       status: (onUpdate) => start('status', {}, onUpdate, { timeoutMs: 90 * 1000 }).then((r) => { GM_setValue(CATALOG, { clients: r.clients, quota: r.quota, at: Date.now() }); return r; }),
       // job = { name, subject, html, clients: [{name, os}] } → { shots:[{name, os, data}], testUrl, quota }
       // Тест — на переднем плане: скриншоты Mailgun догружает только в видимой вкладке. Закроется сама.
-      run: (job, onUpdate) => start('test', { name: job.name, subject: job.subject, html: job.html, clients: job.clients }, onUpdate, { active: true }),
+      run: (job, onUpdate) => start('test', { name: job.name, subject: job.subject, html: job.html, clients: job.clients }, onUpdate, { active: true, popup: job.popup || null }),
+      // Окно Mailgun открывается по клику человека (иначе браузер его заблокирует) — студия зовёт это сразу в обработчике кнопки.
+      openWindow: () => { try { const w = PW.open('about:blank', 'retkit-mailgun', 'popup,width=520,height=820,left=40,top=40'); try { w.document.write('<p style="font:14px system-ui;padding:16px">Открываю Mailgun…</p>'); } catch {} return w; } catch { return null; } },
       cached: () => GM_getValue(CATALOG, null),
       login: () => { try { GM_openInTab(`https://${MG_HOST}/inspect/email-testing`, { active: true }); } catch { PW.open(`https://${MG_HOST}/inspect/email-testing`, '_blank'); } },
     };
