@@ -94,14 +94,19 @@
   }
 
   let running = false;
+  let lastProgress = 0; // когда перенос последний раз сдвинулся (для сброса зависшего)
   let cancelled = false; // «Остановить» / закрыли окно: текущая локаль доделывается, дальше — стоп
   let last = null;
-  async function apply(transfer, { onLine = () => {}, onLocale = () => {} } = {}) {
-    if (running) throw new Error('Перенос уже идёт');
+  async function apply(transfer, { onLine = () => {}, onLocale: onLocaleRaw = () => {} } = {}) {
+    const onLocale = (...args) => { lastProgress = Date.now(); try { onLocaleRaw(...args); } catch {} };
+    // Прошлый перенос завис (нет движения 2 мин) — сбрасываем его, а не блокируем новый.
+    if (running && Date.now() - lastProgress > 120 * 1000) { cancelled = true; running = false; log('ucc.import: зависший перенос сброшен'); }
+    if (running) throw new Error('Перенос уже идёт в этой вкладке — дождитесь его или обновите страницу MoEngage (Cmd+Shift+R)');
     const a = api();
     if (!a) throw new Error('RetKit for MoEngage ещё не готов на этой вкладке');
     running = true;
     cancelled = false;
+    lastProgress = Date.now();
     const lines = [];
     const say = (text, kind = 'info') => { lines.push(text); log(text); try { onLine(text, kind); } catch {} };
     const results = [];
@@ -125,10 +130,13 @@
           c?.setMultiLocaleBusy?.(true, `UCC ${i + 1}/${todo.length}…`);
           onLocale(l.mo, 'run');
           try {
-            try { await openLocale(a, l.mo, l.html.length); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            const limit = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what}: нет ответа MoEngage ${Math.round(ms / 1000)} с`)), ms); })]).finally(() => clearTimeout(t)); };
+            try { await limit(openLocale(a, l.mo, l.html.length), 90 * 1000, 'переключение'); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            lastProgress = Date.now();
             const t1 = Date.now();
-            const w = await a.setLocaleHtmlStable(l.mo, l.html);
+            const w = await limit(a.setLocaleHtmlStable(l.mo, l.html), 90 * 1000, 'запись');
             if (!w?.ok) throw new Error(`${w?.reason || 'MoEngage не удержал HTML'} [запись ${Math.round((Date.now() - t1) / 1000)} с]`);
+            lastProgress = Date.now();
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
             await wait(300);
             const got = String(a.getSubject?.() ?? l.subject);

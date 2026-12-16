@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.27.3
+// @version      0.27.4
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -2162,7 +2162,7 @@
     };
   }
 
-  const VERSION = '0.27.3';
+  const VERSION = '0.27.4';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -2499,7 +2499,8 @@
     // хранилище Tampermonkey (KEY.push) и само раскладывает HTML + тему по локалям,
     // футер — блоками MoEngage (tools/ucc-footer-map.json). Создать письмо или локаль
     // в MoEngage скрипт не может: окно заранее говорит, что сделать человеку.
-    const normMo = (x) => String(x || '').trim().toLowerCase().replace('-', '_');
+    // Default в MoEngage = EN (вкладка Default так и называется, а в списке локалей она — EN).
+    const normMo = (x) => { const v = String(x || '').trim().toLowerCase().replace('-', '_'); return v === 'default' ? 'en' : v; };
     function openMoTransfer(source) {
       document.getElementById(MENU_ID)?.remove();
       const box = el2('div', 'position:fixed;right:20px;bottom:64px;z-index:99999;width:440px;max-height:78vh;overflow:auto;background:#0f1722;color:#e6edf7;border:1px solid #2a3647;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.45);font:12px/1.5 sans-serif;padding:14px 16px');

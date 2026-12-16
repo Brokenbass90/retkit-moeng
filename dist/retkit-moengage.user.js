@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.3
+// @version      0.13.4
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -1761,7 +1761,7 @@
 
   root.__RetKitMoEngageCore = core;
   // Установленная версия — для подсказки «вышла новая версия» (её показывает RetKit UCC Export).
-  root.__RetKitMoEngageVersion = '0.13.3';
+  root.__RetKitMoEngageVersion = '0.13.4';
 
   if (typeof document === 'undefined' || !root.location || !isAllowedHost(root.location.hostname)) {
     return;
@@ -3326,7 +3326,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.3</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.4</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3351,7 +3351,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.13.3',
+        version: '0.13.4',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -4932,7 +4932,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.13.3 loaded');
+    console.log('[RetKit] MoEngage workspace v0.13.4 loaded');
   }
 
   boot();
@@ -7442,7 +7442,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.3',
+          clientVersion: '0.13.4',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -7915,14 +7915,19 @@ module.exports = { isRtlLocale, applyRtl };
   }
 
   let running = false;
+  let lastProgress = 0; // когда перенос последний раз сдвинулся (для сброса зависшего)
   let cancelled = false; // «Остановить» / закрыли окно: текущая локаль доделывается, дальше — стоп
   let last = null;
-  async function apply(transfer, { onLine = () => {}, onLocale = () => {} } = {}) {
-    if (running) throw new Error('Перенос уже идёт');
+  async function apply(transfer, { onLine = () => {}, onLocale: onLocaleRaw = () => {} } = {}) {
+    const onLocale = (...args) => { lastProgress = Date.now(); try { onLocaleRaw(...args); } catch {} };
+    // Прошлый перенос завис (нет движения 2 мин) — сбрасываем его, а не блокируем новый.
+    if (running && Date.now() - lastProgress > 120 * 1000) { cancelled = true; running = false; log('ucc.import: зависший перенос сброшен'); }
+    if (running) throw new Error('Перенос уже идёт в этой вкладке — дождитесь его или обновите страницу MoEngage (Cmd+Shift+R)');
     const a = api();
     if (!a) throw new Error('RetKit for MoEngage ещё не готов на этой вкладке');
     running = true;
     cancelled = false;
+    lastProgress = Date.now();
     const lines = [];
     const say = (text, kind = 'info') => { lines.push(text); log(text); try { onLine(text, kind); } catch {} };
     const results = [];
@@ -7946,10 +7951,13 @@ module.exports = { isRtlLocale, applyRtl };
           c?.setMultiLocaleBusy?.(true, `UCC ${i + 1}/${todo.length}…`);
           onLocale(l.mo, 'run');
           try {
-            try { await openLocale(a, l.mo, l.html.length); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            const limit = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what}: нет ответа MoEngage ${Math.round(ms / 1000)} с`)), ms); })]).finally(() => clearTimeout(t)); };
+            try { await limit(openLocale(a, l.mo, l.html.length), 90 * 1000, 'переключение'); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            lastProgress = Date.now();
             const t1 = Date.now();
-            const w = await a.setLocaleHtmlStable(l.mo, l.html);
+            const w = await limit(a.setLocaleHtmlStable(l.mo, l.html), 90 * 1000, 'запись');
             if (!w?.ok) throw new Error(`${w?.reason || 'MoEngage не удержал HTML'} [запись ${Math.round((Date.now() - t1) / 1000)} с]`);
+            lastProgress = Date.now();
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
             await wait(300);
             const got = String(a.getSubject?.() ?? l.subject);
@@ -10944,7 +10952,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.3');
+    setTextContentIfChanged(version, 'v0.13.4');
     return true;
   }
 
@@ -14741,7 +14749,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.3' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.4' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -14767,7 +14775,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.3 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.4 loaded');
   }
 
   bootBridge();
