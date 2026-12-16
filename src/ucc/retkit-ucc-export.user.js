@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.27.6
+// @version      0.28.0
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -25,6 +25,8 @@
 // @connect      ucc.iqoption.com
 // @connect      ucc.int.iqoption.com
 // @connect      raw.githubusercontent.com
+// @connect      retention-tool-kit-127e48dd48c6.herokuapp.com
+// @connect      localhost
 // @sandbox      JavaScript
 // @run-at       document-idle
 // ==/UserScript==
@@ -32,6 +34,8 @@
 /* @include inbox-window.js — окно инбокс-тестов (тот же модуль, что public/inbox-test.js студии) */
 
 /* @include mailgun-driver.js — инбокс-тесты через вход в свой Mailgun (сборка вставляет src/ucc/mailgun-driver.js) */
+
+/* @include direct-link.js — прямая связь агента с RetKit в UCC и MoEngage без окна связи */
 
 /* @include placeholder-qa.js — проверка плейсхолдеров (сборка вставляет сюда src/ucc/placeholder-qa.js) */
 
@@ -322,7 +326,7 @@
     };
   }
 
-  const VERSION = '0.27.6';
+  const VERSION = '0.28.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1358,7 +1362,7 @@
     const STUDIO_DEFAULT = 'https://retention-tool-kit-127e48dd48c6.herokuapp.com';
     const AI = { win: null, origin: '', timer: null, last: 0 };
     const studioBase = () => String(gm.get('retkit.studio.url', '') || STUDIO_DEFAULT).replace(/\/+$/, '');
-    const aiOnline = () => Boolean(AI.win && !AI.win.closed && Date.now() - AI.last < 20000);
+    const aiOnline = () => Boolean(AI.win && !AI.win.closed && Date.now() - AI.last < 20000) || Boolean(directState.ucc?.online);
     function aiStatus() {
       return { page: 'ucc', env: envName(location.host), host: location.host, url: location.href, templateId: templateId(), kind: pageKind(), locale: activeLocale() || '', version: VERSION };
     }
@@ -1443,6 +1447,11 @@
         }
       });
     } catch {}
+    if (IS_UCC) startDirect('ucc', async (tool, args) => {
+      const name = String(tool || '').replace(/^ucc_/, '');
+      if (!Object.prototype.hasOwnProperty.call(AI_TOOLS, name)) throw new Error(`неизвестная команда ${tool}`);
+      return AI_TOOLS[name](args || {});
+    }, async () => aiStatus());
 
     /** Короткая строка хода переноса для кнопки: ⏳ идёт / ✓ готово (2 мин) / ⚠ ошибки (2 мин). */
     function progressLine() {
@@ -1808,6 +1817,27 @@
   try { W.__retkitUpdates = { checkUpdates, newer }; } catch {}
   if (typeof sessionStorage !== 'undefined') { setTimeout(checkUpdates, 8000); setInterval(checkUpdates, 30 * 60000); }
 
+  // ─── Прямая связь с агентом (без окна связи) ──────────────────────────────
+  // Ссылка человека запоминается при открытии студии или окна связи из любого продукта;
+  // дальше UCC и MoEngage сами на связи с агентом. Подробно — src/ucc/direct-link.js.
+  const directXhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : (typeof GM !== 'undefined' && GM.xmlHttpRequest);
+  const directOpenTab = (url) => { try { GM_openInTab(url, { active: true }); } catch { try { W.open(url, '_blank'); } catch {} } };
+  const directState = { ucc: null, moengage: null };
+  try {
+    W.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg || msg.source !== 'retkit-relay' || msg.type !== 'link') return;
+      if (!/^(https:\/\/retention-tool-kit[\w-]*\.herokuapp\.com|https?:\/\/(localhost|127\.0\.0\.1):3000)$/.test(event.origin)) return;
+      RetKitDirect.save(gm, RetKitDirect.parse(msg.prompt));
+    });
+  } catch {}
+  function startDirect(channel, run, status) {
+    if (typeof sessionStorage === 'undefined' || !directXhr) return null; // в тестах (vm) не запускаем
+    return RetKitDirect.start({ gm, channel, tab: TAB, xhr: directXhr, openTab: directOpenTab, run, status,
+      onState: (st) => { directState[channel] = st; } });
+  }
+  try { W.__retkitDirect = { link: () => gm.get(RetKitDirect.LINK, null), state: () => ({ ...directState }), forget: () => gm.del(RetKitDirect.LINK) }; } catch {}
+
   W.__retkitUccExport = { collect, filesFor, makeZip, exportZip, transferFor, applyFooter, summaryOf, MAP };
   if (IS_UCC) {
     sync();
@@ -1816,8 +1846,16 @@
     if (typeof sessionStorage !== "undefined") uccMailbox(); // в тестах (vm) ящика нет
   } else if (IS_STUDIO) {
     uccLink();
+    // Открыта студия — запоминаем личную ссылку человека для прямой связи UCC и MoEngage с агентом.
+    if (typeof fetch === 'function' && typeof sessionStorage !== 'undefined') {
+      fetch('/api/mcp/link', { credentials: 'same-origin' }).then((r) => r.json()).then((d) => { if (d?.ok && d.url) RetKitDirect.save(gm, RetKitDirect.parse(d.url)); }).catch(() => {});
+    }
   } else if (/moengage\.com$/.test(location.host)) {
     moengageLink();
+    const agent = () => W.__RetKitAgentRelay;
+    startDirect('moengage',
+      async (tool, args) => { if (!agent()?.run) throw new Error('RetKit for MoEngage не загрузился на этой вкладке'); return agent().run(tool, args); },
+      async () => ({ ...(await (agent()?.snapshot?.() || Promise.resolve({ workspaceOpen: Boolean(document.getElementById('retkit-mo-workspace')) }))), url: location.href }));
   }
 })();
 

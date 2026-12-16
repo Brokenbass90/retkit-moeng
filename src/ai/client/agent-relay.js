@@ -296,5 +296,5 @@
     if (relayWindow && relayWindow.closed && agentState.relay !== 'off') setButton('off');
   }
 
-  root.__RetKitAgentRelay = { ensureUi, run, stableHash, bodyHasContent, studioUrl, connect, copyPrompt, getState, subscribe, feedText };
+  root.__RetKitAgentRelay = { snapshot, ensureUi, run, stableHash, bodyHasContent, studioUrl, connect, copyPrompt, getState, subscribe, feedText };
 })(typeof window !== 'undefined' ? window : globalThis);
