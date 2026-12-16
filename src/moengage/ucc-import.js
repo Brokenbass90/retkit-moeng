@@ -91,8 +91,12 @@
     // MoEngage иногда не успевает перерисовать вкладку (длинный список локалей, тяжёлый HTML) —
     // до 3 попыток с ожиданием подольше. В чужую вкладку всё равно не пишем.
     let ok = false; let now = '';
+    const seen = () => { try { return (a.seenLocaleTabs?.() || []).map(localeKey); } catch { return []; } };
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (cancelled) throw new Error('остановлено');
+      // После создания локалей MoEngage перерисовывает вкладки — старые ссылки на них уже не годятся.
+      try { a.invalidateLocales?.(); } catch {}
+      if (attempt > 0 && a.seenLocaleTabs && !seen().includes(want)) break; // вкладки нет вовсе — не ждём ещё минуту
       // Перед кликом — дождаться, пока прошлое переключение осело (вкладка не меняется 600 мс).
       for (let stable = 0, prev = current(), guard = 0; stable < 3 && guard < 40; guard += 1) { await wait(200); const cur = current(); stable = cur === prev ? stable + 1 : 0; prev = cur; }
       if (current() === want) return;
@@ -102,7 +106,8 @@
       if (now === want || (!now && ok)) return;
       await wait(600);
     }
-    throw new Error(`MoEngage не открыл вкладку ${mo}${now ? ` (открыта ${now})` : ''} — не пишу. Откройте ${mo} руками и нажмите «Повторить неудавшиеся»`);
+    const tabs = seen();
+    throw new Error(`MoEngage не открыл вкладку ${mo}${now ? ` (открыта ${now})` : ''}${a.seenLocaleTabs ? ` · RetKit видит вкладки: ${tabs.join(', ') || 'ни одной'}` : ''} — не пишу. Откройте ${mo} руками и нажмите «Повторить неудавшиеся»`);
   }
 
   let running = false;
@@ -148,7 +153,8 @@
         if (added?.pending) say(`MoEngage не добавил: ${added.missing.join(', ')} — нажмите «+ Locale» → Add сами, потом «Перелить ещё раз»`, 'warn');
         else if (added?.missing?.length) say(`Нет в списке MoEngage, пропускаю: ${added.missing.join(', ')}`, 'warn');
         if (!added?.ok && !added?.added?.length && !added?.pending) say(`Локали не созданы: ${added?.reason || 'MoEngage не ответил'}`, 'warn');
-        await wait(800);
+        try { a.invalidateLocales?.(); } catch {}
+        await wait(1500);
         p = await plan(transfer);
         try { onPlan(p); } catch {}
       }
