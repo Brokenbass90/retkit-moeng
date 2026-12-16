@@ -145,8 +145,9 @@
           added = await Promise.race([a.addLocales(need, { skipUnavailable: true, autoConfirm: true }), wait(180 * 1000).then(() => ({ ok: false, reason: 'MoEngage не добавил локали за 3 мин' }))]);
         } catch (error) { added = { ok: false, reason: error?.message || String(error) }; }
         if (added?.added?.length) say(`Созданы: ${added.added.join(', ')}`, 'ok');
-        if (added?.missing?.length) say(`Нет в списке MoEngage, пропускаю: ${added.missing.join(', ')}`, 'warn');
-        if (!added?.ok && !added?.added?.length) say(`Локали не созданы: ${added?.reason || 'MoEngage не ответил'}`, 'warn');
+        if (added?.pending) say(`MoEngage не добавил: ${added.missing.join(', ')} — нажмите «+ Locale» → Add сами, потом «Перелить ещё раз»`, 'warn');
+        else if (added?.missing?.length) say(`Нет в списке MoEngage, пропускаю: ${added.missing.join(', ')}`, 'warn');
+        if (!added?.ok && !added?.added?.length && !added?.pending) say(`Локали не созданы: ${added?.reason || 'MoEngage не ответил'}`, 'warn');
         await wait(800);
         p = await plan(transfer);
         try { onPlan(p); } catch {}
@@ -433,7 +434,7 @@
         let done = 0;
         try {
           const res = await apply(fresh, {
-            onLine: (text, kind) => { if (/^(Открываю RetKit|Создаю локали|Созданы|Нет в списке MoEngage|Локали не созданы|В письме MoEngage нет локалей)/.test(text)) out.append(h('div', kind === 'warn' || kind === 'error' ? 'u-warn' : 'u-note', text)); },
+            onLine: (text, kind) => { if (/^(Открываю RetKit|Создаю локали|Созданы|Нет в списке MoEngage|MoEngage не добавил|Локали не созданы|В письме MoEngage нет локалей)/.test(text)) out.append(h('div', kind === 'warn' || kind === 'error' ? 'u-warn' : 'u-note', text)); },
             onPlan: (np) => { for (const [mo, c] of chipBy) if (!np.missing.includes(mo) && c.classList.contains('miss')) c.classList.remove('miss'); },
             onLocale: (mo, st, title) => {
               const c = chipBy.get(mo); if (c) { c.className = `u-chip ${st}`; if (title) c.title = title; }

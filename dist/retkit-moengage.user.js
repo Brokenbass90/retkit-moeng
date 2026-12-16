@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.6
+// @version      0.13.7
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -1763,7 +1763,7 @@
 
   root.__RetKitMoEngageCore = core;
   // Установленная версия — для подсказки «вышла новая версия» (её показывает RetKit UCC Export).
-  root.__RetKitMoEngageVersion = '0.13.6';
+  root.__RetKitMoEngageVersion = '0.13.7';
 
   if (typeof document === 'undefined' || !root.location || !isAllowedHost(root.location.hostname)) {
     return;
@@ -3328,7 +3328,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.6</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.7</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3353,7 +3353,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.13.6',
+        version: '0.13.7',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -4934,7 +4934,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.13.6 loaded');
+    console.log('[RetKit] MoEngage workspace v0.13.7 loaded');
   }
 
   boot();
@@ -7444,7 +7444,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.6',
+          clientVersion: '0.13.7',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -7968,8 +7968,9 @@ module.exports = { isRtlLocale, applyRtl };
           added = await Promise.race([a.addLocales(need, { skipUnavailable: true, autoConfirm: true }), wait(180 * 1000).then(() => ({ ok: false, reason: 'MoEngage не добавил локали за 3 мин' }))]);
         } catch (error) { added = { ok: false, reason: error?.message || String(error) }; }
         if (added?.added?.length) say(`Созданы: ${added.added.join(', ')}`, 'ok');
-        if (added?.missing?.length) say(`Нет в списке MoEngage, пропускаю: ${added.missing.join(', ')}`, 'warn');
-        if (!added?.ok && !added?.added?.length) say(`Локали не созданы: ${added?.reason || 'MoEngage не ответил'}`, 'warn');
+        if (added?.pending) say(`MoEngage не добавил: ${added.missing.join(', ')} — нажмите «+ Locale» → Add сами, потом «Перелить ещё раз»`, 'warn');
+        else if (added?.missing?.length) say(`Нет в списке MoEngage, пропускаю: ${added.missing.join(', ')}`, 'warn');
+        if (!added?.ok && !added?.added?.length && !added?.pending) say(`Локали не созданы: ${added?.reason || 'MoEngage не ответил'}`, 'warn');
         await wait(800);
         p = await plan(transfer);
         try { onPlan(p); } catch {}
@@ -8256,7 +8257,7 @@ module.exports = { isRtlLocale, applyRtl };
         let done = 0;
         try {
           const res = await apply(fresh, {
-            onLine: (text, kind) => { if (/^(Открываю RetKit|Создаю локали|Созданы|Нет в списке MoEngage|Локали не созданы|В письме MoEngage нет локалей)/.test(text)) out.append(h('div', kind === 'warn' || kind === 'error' ? 'u-warn' : 'u-note', text)); },
+            onLine: (text, kind) => { if (/^(Открываю RetKit|Создаю локали|Созданы|Нет в списке MoEngage|MoEngage не добавил|Локали не созданы|В письме MoEngage нет локалей)/.test(text)) out.append(h('div', kind === 'warn' || kind === 'error' ? 'u-warn' : 'u-note', text)); },
             onPlan: (np) => { for (const [mo, c] of chipBy) if (!np.missing.includes(mo) && c.classList.contains('miss')) c.classList.remove('miss'); },
             onLocale: (mo, st, title) => {
               const c = chipBy.get(mo); if (c) { c.className = `u-chip ${st}`; if (title) c.title = title; }
@@ -10995,7 +10996,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.6');
+    setTextContentIfChanged(version, 'v0.13.7');
     return true;
   }
 
@@ -11924,15 +11925,19 @@ module.exports = { isRtlLocale, applyRtl };
     return await handOffNativeLocaleAdd(plan);
   }
 
+  // Только кнопка самого окна выбора локалей (Add / Apply) — не выше по дереву:
+  // во Flow выше лежат Done/Save редактора письма, их нажатие закрывало письмо.
   function clickNativeLocaleAddConfirm(menuRoot) {
-    const re = /^(?:add|apply|done|ok|save|confirm)(?:\s+locales?)?$/i;
-    let scope = menuRoot;
-    for (let depth = 0; scope && depth < 6 && scope !== document.documentElement; depth += 1, scope = scope.parentElement) {
+    const re = /^(?:add|add locales?|apply)$/i;
+    const scopes = [menuRoot, menuRoot?.parentElement].filter(Boolean);
+    for (const scope of scopes) {
       const btn = [...(scope.querySelectorAll?.('button,[role="button"]') || [])].find((el) => isVisible(el) && !isRetKitElement(el) && !el.disabled && re.test(textOf(el)));
       if (btn) { diagBreadcrumb('locale.add-native-autoconfirm', { label: textOf(btn) }); btn.click(); return true; }
     }
+    diagBreadcrumb('locale.add-native-autoconfirm.skip', {});
     return false;
   }
+
 
   function findNativeRemoveLocaleControl(target) {
     const locale = displayLocale(target);
@@ -14824,7 +14829,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.6' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.7' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -14850,7 +14855,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.6 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.7 loaded');
   }
 
   bootBridge();

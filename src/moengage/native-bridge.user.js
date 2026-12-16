@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.6
+// @version      0.13.7
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @require      https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/src/retkit-moengage.user.js
@@ -1111,7 +1111,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.6');
+    setTextContentIfChanged(version, 'v0.13.7');
     return true;
   }
 
@@ -2040,15 +2040,19 @@
     return await handOffNativeLocaleAdd(plan);
   }
 
+  // Только кнопка самого окна выбора локалей (Add / Apply) — не выше по дереву:
+  // во Flow выше лежат Done/Save редактора письма, их нажатие закрывало письмо.
   function clickNativeLocaleAddConfirm(menuRoot) {
-    const re = /^(?:add|apply|done|ok|save|confirm)(?:\s+locales?)?$/i;
-    let scope = menuRoot;
-    for (let depth = 0; scope && depth < 6 && scope !== document.documentElement; depth += 1, scope = scope.parentElement) {
+    const re = /^(?:add|add locales?|apply)$/i;
+    const scopes = [menuRoot, menuRoot?.parentElement].filter(Boolean);
+    for (const scope of scopes) {
       const btn = [...(scope.querySelectorAll?.('button,[role="button"]') || [])].find((el) => isVisible(el) && !isRetKitElement(el) && !el.disabled && re.test(textOf(el)));
       if (btn) { diagBreadcrumb('locale.add-native-autoconfirm', { label: textOf(btn) }); btn.click(); return true; }
     }
+    diagBreadcrumb('locale.add-native-autoconfirm.skip', {});
     return false;
   }
+
 
   function findNativeRemoveLocaleControl(target) {
     const locale = displayLocale(target);
@@ -4940,7 +4944,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.6' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.7' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4966,7 +4970,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.6 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.7 loaded');
   }
 
   bootBridge();
