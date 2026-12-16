@@ -138,7 +138,7 @@ assert.equal(picked.plan.name, 'mail-changing_email');
 
 // pt_PT нет в письме: мост локали НЕ создаёт, пишет только в существующие
 const done = await imp.agent({ apply: true, id: 15928 });
-assert.equal(addCalls, 0, 'локали через меню MoEngage не добавляются');
+assert.equal(addCalls, 1, '0.13.6: недостающие локали RetKit создаёт сам через «+ Locale» (один вызов)');
 assert.equal(done.written, 2, done.lines.join('\n'));
 assert.equal(done.failed, 1);
 assert.ok(done.results.some((r) => r.locale === 'pt_PT' && !r.ok));

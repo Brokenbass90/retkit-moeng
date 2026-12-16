@@ -109,7 +109,7 @@
   let lastProgress = 0; // когда перенос последний раз сдвинулся (для сброса зависшего)
   let cancelled = false; // «Остановить» / закрыли окно: текущая локаль доделывается, дальше — стоп
   let last = null;
-  async function apply(transfer, { onLine = () => {}, onLocale: onLocaleRaw = () => {} } = {}) {
+  async function apply(transfer, { onLine = () => {}, onLocale: onLocaleRaw = () => {}, onPlan = () => {} } = {}) {
     const onLocale = (...args) => { lastProgress = Date.now(); try { onLocaleRaw(...args); } catch {} };
     // Прошлый перенос завис (нет движения 2 мин) — сбрасываем его, а не блокируем новый.
     if (running && Date.now() - lastProgress > 120 * 1000) { cancelled = true; running = false; log('ucc.import: зависший перенос сброшен'); }
@@ -128,7 +128,29 @@
     try {
       const flushed = await Promise.resolve(c?.flushBeforeLocaleSwitch?.() || { ok: true });
       if (flushed && flushed.ok === false) throw new Error(`Не удалось досохранить текущую локаль: ${flushed.reason || ''}`);
-      const p = await plan(transfer);
+      // Перенос всегда идёт через открытый RetKit: так одинаково с открытым и закрытым окном RetKit.
+      if (c?.openWorkspace && !c.isWorkspaceOpen?.()) {
+        say('Открываю RetKit…');
+        try { c.openWorkspace(); } catch {}
+        for (let i = 0; i < 40 && !c.isWorkspaceOpen?.(); i += 1) await wait(150);
+        await wait(600);
+      }
+      let p = await plan(transfer);
+      // Недостающие локали создаём сами через «+ Locale» MoEngage (локали, которых нет в MoEngage, пропускаем).
+      const need = p.single ? p.missing.concat(p.write).filter((mo) => localeKey(mo) !== 'EN') : p.missing;
+      if (need.length && typeof a.addLocales === 'function') {
+        say(`Создаю локали в MoEngage: ${need.join(', ')}…`);
+        let added = null;
+        try {
+          added = await Promise.race([a.addLocales(need, { skipUnavailable: true, autoConfirm: true }), wait(180 * 1000).then(() => ({ ok: false, reason: 'MoEngage не добавил локали за 3 мин' }))]);
+        } catch (error) { added = { ok: false, reason: error?.message || String(error) }; }
+        if (added?.added?.length) say(`Созданы: ${added.added.join(', ')}`, 'ok');
+        if (added?.missing?.length) say(`Нет в списке MoEngage, пропускаю: ${added.missing.join(', ')}`, 'warn');
+        if (!added?.ok && !added?.added?.length) say(`Локали не созданы: ${added?.reason || 'MoEngage не ответил'}`, 'warn');
+        await wait(800);
+        p = await plan(transfer);
+        try { onPlan(p); } catch {}
+      }
       if (!p.write.length) throw new Error(`В этом письме нет ни одной нужной локали (${p.missing.join(', ')}). Создайте письмо с локалями через Claude или выберите другое письмо.`);
       if (p.single) say(`В письме MoEngage нет локалей — пишу один HTML из ${p.write[0]}; остальные локали UCC пропущены`, 'warn');
       else for (const mo of p.missing) { onLocale(mo, 'fail', 'нет в этом письме MoEngage'); results.push({ locale: mo, ok: false, reason: 'нет в письме' }); }
@@ -390,8 +412,8 @@
         chipBy.set(l.mo, c); chips.append(c);
       }
       const notes = [];
-      if (pl.single) notes.push(`в письме MoEngage нет локалей — уйдёт один HTML из ${pl.write[0]}, остальные пропущены (нужны все — добавьте локали через «+ Locale»)`);
-      else if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage («+ Locale»)');
+      if (pl.single) notes.push(`в письме MoEngage нет локалей — RetKit сам создаст их через «+ Locale»; если MoEngage не даст — уйдёт один HTML из ${pl.write[0]}`);
+      else if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage: RetKit создаст их сам через «+ Locale»');
       if (pl.skipped.length) notes.push(`ещё ${pl.skipped.length} лок. UCC нет в MoEngage (${pl.skipped.join(', ')})`);
       if (notes.length) body.append(h('div', 'u-note', notes.join(' · ')));
       if (pl.empty.length) body.append(h('div', 'u-warn', `Пустые в UCC: ${pl.empty.join(', ')}`));
@@ -411,6 +433,8 @@
         let done = 0;
         try {
           const res = await apply(fresh, {
+            onLine: (text, kind) => { if (/^(Открываю RetKit|Создаю локали|Созданы|Нет в списке MoEngage|Локали не созданы|В письме MoEngage нет локалей)/.test(text)) out.append(h('div', kind === 'warn' || kind === 'error' ? 'u-warn' : 'u-note', text)); },
+            onPlan: (np) => { for (const [mo, c] of chipBy) if (!np.missing.includes(mo) && c.classList.contains('miss')) c.classList.remove('miss'); },
             onLocale: (mo, st, title) => {
               const c = chipBy.get(mo); if (c) { c.className = `u-chip ${st}`; if (title) c.title = title; }
               if (st === 'ok' || st === 'fail') { done += 1; reportPush(pushed, { state: 'running', done, total: fresh.locales.length, last: `${mo}: ${st === 'ok' ? '✓' : `✕ ${title || ''}`}` }); }

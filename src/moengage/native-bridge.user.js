@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.5
+// @version      0.13.6
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @require      https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/src/retkit-moengage.user.js
@@ -1111,7 +1111,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.5');
+    setTextContentIfChanged(version, 'v0.13.6');
     return true;
   }
 
@@ -2000,14 +2000,14 @@
     });
   }
 
-  async function addNativeLocales(requestedLocales) {
+  async function addNativeLocales(requestedLocales, options = {}) {
     await discoverNativeLocalesDeep();
     const existing = discoverNativeLocales();
     const opened = await openNativeAddLocaleMenu();
     if (!opened.ok) return { ok: false, added: [], alreadyPresent: [], missing: [], reason: opened.reason };
     const available = opened.options.map((item) => item.locale);
     const plan = localeAddSelectionPlan(existing, available, requestedLocales);
-    if (plan.missing.length) {
+    if (plan.missing.length && !(options.skipUnavailable && plan.selected.length)) {
       closeNativeAddLocaleMenu();
       return { ok: false, added: [], ...plan, reason: `MoEngage locale(s) not available: ${plan.missing.join(', ')}` };
     }
@@ -2035,7 +2035,19 @@
     // preselects the requested native checkboxes, then hands the already-open
     // picker to the user. This avoids brittle React portal/footer automation.
     diagBreadcrumb('locale.add-native-handoff', { requestedLocales: plan.selected });
+    // Перенос из UCC: сами жмём «Add» в окне MoEngage; не нашли кнопку — человек жмёт сам (баннер).
+    if (options.autoConfirm) setTimeout(() => { try { clickNativeLocaleAddConfirm(opened.menuRoot); } catch {} }, 300);
     return await handOffNativeLocaleAdd(plan);
+  }
+
+  function clickNativeLocaleAddConfirm(menuRoot) {
+    const re = /^(?:add|apply|done|ok|save|confirm)(?:\s+locales?)?$/i;
+    let scope = menuRoot;
+    for (let depth = 0; scope && depth < 6 && scope !== document.documentElement; depth += 1, scope = scope.parentElement) {
+      const btn = [...(scope.querySelectorAll?.('button,[role="button"]') || [])].find((el) => isVisible(el) && !isRetKitElement(el) && !el.disabled && re.test(textOf(el)));
+      if (btn) { diagBreadcrumb('locale.add-native-autoconfirm', { label: textOf(btn) }); btn.click(); return true; }
+    }
+    return false;
   }
 
   function findNativeRemoveLocaleControl(target) {
@@ -4751,7 +4763,7 @@
     getNativeTabLocale: () => { try { return displayLocale(getNativeSelectedLocale() || ''); } catch { return ''; } },
     listLocales: async () => { await discoverNativeLocalesDeep(); return discoverNativeLocales(); },
     listAvailableLocales: () => listNativeAddableLocales(),
-    addLocales: (locales) => addNativeLocales(locales),
+    addLocales: (locales, options) => addNativeLocales(locales, options || {}),
     removeLocale: (locale) => removeNativeLocale(locale),
     switchLocale: (locale, options) => switchNativeLocale(locale, options || {}).then((result) => Boolean(result?.ok)),
     readLocaleHtmlFast: (locale) => readNativeLocaleHtmlFast(locale),
@@ -4928,7 +4940,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.5' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.6' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4954,7 +4966,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.5 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.6 loaded');
   }
 
   bootBridge();
