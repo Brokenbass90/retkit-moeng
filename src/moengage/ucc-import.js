@@ -70,6 +70,7 @@
     // до 3 попыток с ожиданием подольше. В чужую вкладку всё равно не пишем.
     let ok = false; let now = '';
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (cancelled) throw new Error('остановлено');
       // Перед кликом — дождаться, пока прошлое переключение осело (вкладка не меняется 600 мс).
       for (let stable = 0, prev = current(), guard = 0; stable < 3 && guard < 40; guard += 1) { await wait(200); const cur = current(); stable = cur === prev ? stable + 1 : 0; prev = cur; }
       if (current() === want) return;
@@ -83,12 +84,14 @@
   }
 
   let running = false;
+  let cancelled = false; // «Остановить» / закрыли окно: текущая локаль доделывается, дальше — стоп
   let last = null;
   async function apply(transfer, { onLine = () => {}, onLocale = () => {} } = {}) {
     if (running) throw new Error('Перенос уже идёт');
     const a = api();
     if (!a) throw new Error('RetKit for MoEngage ещё не готов на этой вкладке');
     running = true;
+    cancelled = false;
     const lines = [];
     const say = (text, kind = 'info') => { lines.push(text); log(text); try { onLine(text, kind); } catch {} };
     const results = [];
@@ -107,12 +110,15 @@
       try {
         for (let i = 0; i < todo.length; i += 1) {
           const l = todo[i];
+          if (cancelled) { for (const r of todo.slice(i)) { results.push({ locale: r.mo, ok: false, reason: 'остановлено' }); onLocale(r.mo, 'fail', 'остановлено'); } say('Перенос остановлен', 'warn'); break; }
+          const t0 = Date.now();
           c?.setMultiLocaleBusy?.(true, `UCC ${i + 1}/${todo.length}…`);
           onLocale(l.mo, 'run');
           try {
-            await openLocale(a, l.mo, l.html.length);
+            try { await openLocale(a, l.mo, l.html.length); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            const t1 = Date.now();
             const w = await a.setLocaleHtmlStable(l.mo, l.html);
-            if (!w?.ok) throw new Error(w?.reason || 'MoEngage не удержал HTML');
+            if (!w?.ok) throw new Error(`${w?.reason || 'MoEngage не удержал HTML'} [запись ${Math.round((Date.now() - t1) / 1000)} с]`);
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
             await wait(300);
             const got = String(a.getSubject?.() ?? l.subject);
@@ -127,9 +133,10 @@
           }
         }
         // Второй заход по неудавшимся: обычно MoEngage просто не успел переключиться.
-        const retry = todo.filter((l) => results.some((r) => r.locale === l.mo && !r.ok && r.reason !== 'нет в письме'));
+        const retry = cancelled ? [] : todo.filter((l) => results.some((r) => r.locale === l.mo && !r.ok && r.reason !== 'нет в письме'));
         if (retry.length) say(`Повторяю неудавшиеся: ${retry.map((l) => l.mo).join(', ')}`, 'warn');
         for (const l of retry) {
+          if (cancelled) break;
           c?.setMultiLocaleBusy?.(true, `UCC повтор ${l.mo}…`);
           onLocale(l.mo, 'run');
           try {
@@ -257,7 +264,10 @@
   async function render(pop, pushed = null) {
     pop.textContent = '';
     const head = h('div', 'u-h'); head.append(h('span', null, 'Перенос из UCC'));
-    const x = h('button', 'u-x', '×'); x.addEventListener('click', () => { if (!running) closePop(); }); head.append(x);
+    const x = h('button', 'u-x', '×');
+    x.title = 'Закрыть (если идёт перенос — остановить после текущей локали)';
+    x.addEventListener('click', () => { if (running) { cancelled = true; log('ucc.import: остановлено — закрыли окно'); } closePop(); });
+    head.append(x);
     pop.append(head);
     const s = status();
     const sec = h('div', 'u-sec'); pop.append(sec);
@@ -346,7 +356,9 @@
         // Прямо перед записью — ещё раз из UCC: поправили там, пока окно было открыто, — уйдёт новое.
         if (url) { try { fresh = await pullFresh(url); } catch (error) { out.append(h('div', 'u-err', `Не прочитал UCC: ${error?.message || error}`)); go.disabled = false; go.textContent = 'Повторить'; go.onclick = () => run(only); return; } }
         if (only) fresh = { ...fresh, locales: fresh.locales.filter((l) => only.includes(l.mo)) };
-        go.textContent = 'Переношу…';
+        go.textContent = '■ Остановить перенос';
+        go.disabled = false;
+        go.onclick = () => { cancelled = true; go.textContent = 'Останавливаю после текущей локали…'; go.disabled = true; };
         reportPush(pushed, { state: 'running', done: 0, total: pl.write.length });
         let done = 0;
         try {

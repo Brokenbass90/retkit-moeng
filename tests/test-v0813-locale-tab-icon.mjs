@@ -26,3 +26,11 @@ assert.equal(api.localeCodeFromLabel('close'), '');
 assert.equal(api.localeCodeFromLabel('Add close'), '');
 assert.equal(api.localeCodeFromLabel('fr_FR something'), '');
 console.log('✓ v0.8.13 locale tab with icon word: fr_FR close → FR_FR');
+
+// 0.13.2: MoEngage рисует «×» у активной вкладки («es_ES ×»), иконка-слово бывает без пробела («es_ESclose»).
+for (const label of ['es_ES ×', 'es_ES×', 'es_ES ✕', 'es_ESclose', 'es_ES ×']) {
+  assert.equal(api.localeCodeFromLabel(label), api.localeCodeFromLabel('es_ES'), `«${label}» читается как es_ES`);
+}
+assert.equal(api.localeCodeFromLabel('Default ×'), api.localeCodeFromLabel('Default'));
+assert.equal(api.localeCodeFromLabel('×'), '');
+console.log('locale tab glyphs ok');

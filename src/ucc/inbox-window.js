@@ -359,6 +359,7 @@
       const statusEl = h('span', `font-size:12px;color:${r.error ? '#fca5a5' : t?.finished ? '#86efac' : '#93c5fd'}`, r.error ? `✕ ${r.error}` : pending ? `${r.note || ''} · ${Math.round((Date.now() - r.started) / 1000)} с` : !r.id ? 'Создаю тест…' : t ? (t.finished ? `✓ готово ${t.done}/${t.total}` : `⏳ ${t.done}/${t.total} — обычно 1–3 мин`) : '⏳ отправлено в Mailgun…');
       if (pending) statusEl.prepend(spinner());
       head2.append(statusEl);
+      if (pending) { const st = btn('■ Остановить', () => { try { MG()?.stop?.(); } catch {} for (const x of state.runs) if (x.id === 'mg' && !x.test && !x.error) x.error = 'остановлено'; paintMain(); }); st.style.marginLeft = '8px'; head2.append(st); }
       if (r.focusUrl && !t) { const f = btn('Догрузить в окне', () => MG().showResults(r.focusUrl, r.job), true); f.style.marginLeft = '8px'; head2.append(f); }
       if (r.url) { const a = h('a', 'color:#93c5fd;font-size:12px', 'открыть в Mailgun ↗'); a.href = r.url; a.target = '_blank'; a.rel = 'noopener'; head2.append(a); }
       box.append(head2);

@@ -84,6 +84,16 @@ function sandbox(host, { hash = '', bodyText = '', password = false, store = new
   await p2;
 }
 
+// 2в. «Остановить»: идущий тест прерывается, вкладка закрывается, задание помечено для вкладки Mailgun.
+{
+  const s = sandbox('localhost:3000');
+  const p = s.win.RetKitMailgun.run({ name: 'c', subject: 's', html: '<p/>', clients: [] });
+  const id = s.opened[0].url.match(/retkit-mg=(\w+)/)[1];
+  s.win.RetKitMailgun.stop();
+  await assert.rejects(p, /остановлено/);
+  assert.ok(s.store.get(`retkit.mg.stop.${id}`), 'вкладке Mailgun передан сигнал остановки');
+}
+
 // 3. Вкладка Mailgun на странице входа сообщает need_login и ничего не делает.
 {
   const store = new Map([['retkit.mg.job.abc', { id: 'abc', kind: 'test', html: '<p/>' }]]);

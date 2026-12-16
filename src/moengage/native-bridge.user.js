@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.1
+// @version      0.13.2
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @require      https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/src/retkit-moengage.user.js
@@ -512,10 +512,15 @@
   // без этой чистки активная ES/FR-вкладка не узнавалась, и замена по локалям
   // падала с «MoEngage did not render ES_ES after the locale click».
   const LOCALE_TAB_ICON_WORD_RE = /\s+(?:close|clear|cancel|delete|delete_outline|remove|remove_circle|edit|more_vert|more_horiz|arrow_drop_down|arrow_drop_up|expand_more|expand_less|check|done|error|warning|info)$/i;
+  // Значки на вкладке локали: MoEngage рисует «×» у активной вкладки («es_ES ×»), иногда иконку-слово без пробела («es_ESclose»).
+  const LOCALE_TAB_GLYPH_RE = /[\s\u00a0]*[×✕✖⨯✗✘]+$/;
+  const LOCALE_TAB_GLUED_ICON_RE = /^([a-z]{2,3}(?:[-_][a-z]{2,4})?|default)(?:close|clear|cancel|delete|delete_outline|remove|remove_circle|edit|more_vert|more_horiz|arrow_drop_down|arrow_drop_up|expand_more|expand_less|check|done|error|warning|info)$/i;
   function stripLocaleTabIconWords(value) {
     let text = String(value || '').replace(/\s+/g, ' ').trim();
-    for (let guard = 0; guard < 3; guard += 1) {
-      const next = text.replace(LOCALE_TAB_ICON_WORD_RE, '').trim();
+    for (let guard = 0; guard < 4; guard += 1) {
+      let next = text.replace(LOCALE_TAB_GLYPH_RE, '').replace(LOCALE_TAB_ICON_WORD_RE, '').trim();
+      const glued = next.match(LOCALE_TAB_GLUED_ICON_RE);
+      if (glued) next = glued[1];
       if (next === text) break;
       text = next;
     }
@@ -1106,7 +1111,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.1');
+    setTextContentIfChanged(version, 'v0.13.2');
     return true;
   }
 
@@ -4903,7 +4908,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.1' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.2' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4929,7 +4934,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.1 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.2 loaded');
   }
 
   bootBridge();

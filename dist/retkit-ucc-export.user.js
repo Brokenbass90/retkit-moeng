@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.27.2
+// @version      0.27.3
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -391,6 +391,7 @@
       const statusEl = h('span', `font-size:12px;color:${r.error ? '#fca5a5' : t?.finished ? '#86efac' : '#93c5fd'}`, r.error ? `✕ ${r.error}` : pending ? `${r.note || ''} · ${Math.round((Date.now() - r.started) / 1000)} с` : !r.id ? 'Создаю тест…' : t ? (t.finished ? `✓ готово ${t.done}/${t.total}` : `⏳ ${t.done}/${t.total} — обычно 1–3 мин`) : '⏳ отправлено в Mailgun…');
       if (pending) statusEl.prepend(spinner());
       head2.append(statusEl);
+      if (pending) { const st = btn('■ Остановить', () => { try { MG()?.stop?.(); } catch {} for (const x of state.runs) if (x.id === 'mg' && !x.test && !x.error) x.error = 'остановлено'; paintMain(); }); st.style.marginLeft = '8px'; head2.append(st); }
       if (r.focusUrl && !t) { const f = btn('Догрузить в окне', () => MG().showResults(r.focusUrl, r.job), true); f.style.marginLeft = '8px'; head2.append(f); }
       if (r.url) { const a = h('a', 'color:#93c5fd;font-size:12px', 'открыть в Mailgun ↗'); a.href = r.url; a.target = '_blank'; a.rel = 'noopener'; head2.append(a); }
       box.append(head2);
@@ -595,6 +596,8 @@
     if (!HAS_GM || PW.RetKitMailgun?.version) return;
     // Одна вкладка Mailgun на всю серию тестов: следующий тест уходит в неё же (вторую фоновую вкладку Arc может не загрузить).
     let driverTab = null; let closeTimer = null;
+    const activeJobs = new Set(); // незавершённые задания: «Остановить» прерывает все
+    const closeTab = () => { try { driverTab?.close?.(); } catch {} driverTab = null; };
     const tabFree = () => { const a = GM_getValue(ALIVE, null); return !!(driverTab && !driverTab.closed && a && a.free && Date.now() - a.at < 6000); };
     const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     function start(kind, payload, onUpdate, { timeoutMs = 12 * 60 * 1000, active = false, popup = null } = {}) {
@@ -614,14 +617,17 @@
         let done = false; let listener = null; let lastSeen = Date.now();
         const finish = (fn, v) => {
           if (done) return; done = true;
+          activeJobs.delete(stopper);
           clearInterval(watch);
           try { if (listener != null) GM_removeValueChangeListener(listener); } catch {}
           try { GM_deleteValue(RES(id)); GM_deleteValue(JOB(id)); } catch {}
           const p = GM_getValue(PENDING, null); if (p?.id === id) GM_setValue(PENDING, null);
           // Вкладку не закрываем сразу: если следом идёт ещё тест — он уйдёт в неё же. Без новых тестов — закроется через 12 с.
-          if (!popup && !(v && v.state === 'need_login')) { clearTimeout(closeTimer); closeTimer = setTimeout(() => { try { driverTab?.close?.(); } catch {} driverTab = null; }, 12000); }
+          if (!popup && !(v && v.state === 'need_login')) { clearTimeout(closeTimer); closeTimer = setTimeout(closeTab, activeJobs.size ? 60000 : 12000); }
           fn(v);
         };
+        const stopper = () => { GM_setValue(`retkit.mg.stop.${id}`, Date.now()); finish(reject, new Error('остановлено')); clearTimeout(closeTimer); closeTab(); };
+        activeJobs.add(stopper);
         const onRes = (r) => {
           if (!r) return;
           lastSeen = Date.now();
@@ -664,6 +670,8 @@
       // Окно Mailgun открывается по клику человека (иначе браузер его заблокирует) — студия зовёт это сразу в обработчике кнопки.
       openWindow: () => { try { const w = PW.open('about:blank', 'retkit-mailgun', 'popup,width=520,height=820,left=40,top=40'); try { w.document.write('<p style="font:14px system-ui;padding:16px">Открываю Mailgun…</p>'); } catch {} return w; } catch { return null; } },
       cached: () => GM_getValue(CATALOG, null),
+      // Остановить все идущие тесты и закрыть вкладку Mailgun (тест в Mailgun, если уже создан, там и останется).
+      stop: () => { for (const f of [...activeJobs]) f(); closeTab(); },
       login: () => { try { GM_openInTab(`https://${MG_HOST}/inspect/email-testing`, { active: true }); } catch { PW.open(`https://${MG_HOST}/inspect/email-testing`, '_blank'); } },
     };
     try { PW.dispatchEvent(new PW.CustomEvent('retkit:mailgun-ready')); } catch {}
@@ -701,14 +709,19 @@
     let free = false;
     const report = (state, extra = {}) => { free = state === 'done' || state === 'error'; GM_setValue(RES(jobId), { state, at: Date.now(), job: jobId, ...extra }); };
     // Пульс вкладки и следующий тест: работа сделана — берём новую из той же вкладки.
+    let idleSince = 0;
     const startPulse = () => setInterval(() => {
       try { GM_setValue(ALIVE, { at: Date.now(), free }); } catch {}
-      if (!free) return;
+      if (GM_getValue(`retkit.mg.stop.${jobId}`, 0)) { try { GM_deleteValue(`retkit.mg.stop.${jobId}`); } catch {} try { window.close(); } catch {} return; }
+      if (!free) { idleSince = 0; return; }
+      // Без новых тестов 20 с — вкладка закрывает себя сама (если студия не смогла её закрыть).
+      if (!idleSince) idleSince = Date.now();
+      else if (Date.now() - idleSince > 20000 && !GM_getValue(NEXT, null)) { try { window.close(); } catch {} }
       const nx = GM_getValue(NEXT, null);
       if (nx && nx.id !== jobId && Date.now() - nx.at < 60000) {
         GM_setValue(NEXT, null);
         if (location.pathname + location.search === '/inspect/email-testing/new-test?testType=html') { location.hash = `retkit-mg=${nx.id}`; location.reload(); }
-        else location.href = `${NEW_TEST}#retkit-mg=${nx.id}`;
+        else location.replace(`${NEW_TEST}#retkit-mg=${nx.id}`);
       }
     }, 1000);
     // «Теневая» работа: в фоновой вкладке браузер (особенно Arc) тормозит отрисовку, и Mailgun не догружает скриншоты.
@@ -748,7 +761,8 @@
       for (const card of doc.querySelectorAll('main img[alt], main [class*=pin]')) { try { card.scrollIntoView({ block: 'center' }); } catch {} }
       try { window.scrollTo(0, 0); } catch {}
     }, 4000);
-    let imgs = await until(shotsReady, 6 * 60 * 1000, 1500);
+    // Ждём все скриншоты до 2,5 мин; дальше отдаём готовые, остальные — по ссылке «открыть в Mailgun».
+    let imgs = await until(() => (GM_getValue(`retkit.mg.stop.${jobId}`, 0) ? [] : shotsReady()), 150 * 1000, 1500);
     clearInterval(nudge);
     if (!imgs) { const full = [...doc.querySelectorAll('main img[alt]')].filter(isFull); imgs = full.length ? full : [...doc.querySelectorAll('main img[alt]')].filter((i) => i.complete && i.naturalWidth > 50); }
     await sleep(1500);
@@ -783,7 +797,7 @@
         if (last.state === 'done') return;
         return collect(location.href.split('?')[0].split('#')[0], last.quota || {}, (job.clients || []).length || 1).catch((e) => report('error', { error: String(e?.message || e) }));
       }
-      if (!/\/inspect\/email-testing\/new-test/.test(location.pathname)) { location.href = `${NEW_TEST}#retkit-mg=${jobId}`; return; }
+      if (!/\/inspect\/email-testing\/new-test/.test(location.pathname)) { location.replace(`${NEW_TEST}#retkit-mg=${jobId}`); return; }
       const lock = GM_getValue(lockKey, 0);
       if (lock && Date.now() - lock < 60 * 1000) return; // эту работу уже делает другая вкладка
       GM_setValue(lockKey, Date.now());
@@ -2148,7 +2162,7 @@
     };
   }
 
-  const VERSION = '0.27.2';
+  const VERSION = '0.27.3';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';

@@ -128,7 +128,7 @@
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.1',
+          clientVersion: '0.13.2',
         });
         socket.send(JSON.stringify(hello));
       });
