@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.27.4
+// @version      0.27.5
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -322,7 +322,7 @@
     };
   }
 
-  const VERSION = '0.27.4';
+  const VERSION = '0.27.5';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1771,6 +1771,12 @@
     const title = document.createElement('div');
     title.style.cssText = 'font-weight:700;margin-bottom:6px';
     title.textContent = '⬆ Вышла новая версия RetKit';
+    title.style.cssText += ';display:flex;align-items:center;gap:8px';
+    const x = document.createElement('button');
+    x.type = 'button'; x.textContent = '×'; x.title = 'Закрыть (напомню позже)';
+    x.style.cssText = 'margin-left:auto;background:none;border:0;color:#8b97ab;font:18px/1 system-ui,sans-serif;cursor:pointer;padding:0 2px';
+    x.onclick = () => { const h = { ts: now() }; for (const s2 of list) h[s2.file] = s2.latest; gm.set('retkit.update.hidden', h); bar.remove(); };
+    title.append(x);
     bar.append(title);
     for (const s of list) {
       const row = document.createElement('div');
