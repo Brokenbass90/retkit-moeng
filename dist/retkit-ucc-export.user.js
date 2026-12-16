@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.0
+// @version      0.28.1
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -2237,7 +2237,8 @@ const RetKitDirect = (() => {
   const MAP = {
     // Зеркало tools/ucc-footer-map.json (тест следит, чтобы совпадали).
     replace: {
-      '{{embedded.company_address}}': "{{ContentBlock['iq_company_address_text']}}",
+      // Адрес зависит от компании пользователя — блок address сам подставляет нужный (не iq_company_address_text с одним адресом).
+      '{{embedded.company_address}}': "{{ContentBlock['address']}}",
       '{{embedded.risk_warning}}': "{{ContentBlock['iq_risk_warning_noreg_{LANG}']}}",
       '{{embedded.company_terms_link}}': "{{ContentBlock['iq_terms_noreg_url']}}",
       '{{embedded.domain}}/traderoom/': 'https://iqbroker.co/lp/multilink/asset?aff=7&amp;afftrack=mail_system&amp;retrack=system',
@@ -2246,7 +2247,10 @@ const RetKitDirect = (() => {
     // Атрибуты ссылок UCC → MoEngage (универсальная ссылка приложения).
     attributes: { ' universal="true"': ' universal-link="true"' },
     moengageLocales: { en: 'en_US', ar: 'ar_KW', es: 'es_ES', pt: 'pt_PT', th: 'th_TH', id: 'id_ID', vi: 'vi_VN', fr: 'fr_FR' },
-    afterTerms: "<br><a data-msys-unsubscribe=\"1\" href=\"{{ContentBlock['iq_unsubscribe']}}\" style=\"color: {BG}; text-decoration: none;\">Manage your preference here</a>",
+    // Отписка MoEngage (как описал Егор): видимая ссылка отписки — data-msys-managepref="1" (лендинг выбора рассылок);
+    // скрытый блок с data-msys-unsubscribe="1" — чтобы MoEngage не добавлял свой футер с глобальной отпиской.
+    managePrefAttr: ' data-msys-managepref="1"',
+    hiddenUnsubscribe: "<div style=\"display: none; font-size: 1px; line-height: 1px; max-height: 0; max-width: 0; opacity: 0; overflow: hidden;\"><a data-msys-unsubscribe=\"1\" href=\"{{ContentBlock['iq_unsubscribe']}}\">Manage your preference here</a></div>",
   };
   const PLACEHOLDER_RE = /\{\{\s*[^{}]+?\s*\}\}/g;
 
@@ -2255,22 +2259,22 @@ const RetKitDirect = (() => {
     let out = String(html || '');
     for (const [from, to] of Object.entries(MAP.replace)) if (to) out = out.split(from).join(to.split('{LANG}').join(lang));
     for (const [from, to] of Object.entries(MAP.attributes || {})) out = out.split(from).join(to);
-    return addAfterTerms(out);
+    return addHiddenUnsubscribe(addManagePref(out));
   }
 
-  /** Отписка MoEngage — в самый низ футера: сразу после ссылки Terms (или перед </body>). Повторно не вставляется. */
-  function addAfterTerms(html) {
-    if (!MAP.afterTerms || html.includes("iq_unsubscribe")) return html;
-    const snippet = MAP.afterTerms.split('{BG}').join(footerBg(html));
-    const at = html.indexOf("iq_terms_noreg_url");
-    const close = at >= 0 ? html.indexOf('</a>', at) : -1;
-    if (close >= 0) return html.slice(0, close + 4) + snippet + html.slice(close + 4);
+  /** Ссылке отписки (href = блок iq_unsubscribe) — атрибут data-msys-managepref="1", если его ещё нет. */
+  function addManagePref(html) {
+    return html.replace(/<a\b[^>]*>/gi, (tag) => (/iq_unsubscribe/.test(tag) && !/data-msys-/i.test(tag) ? tag.replace(/^<a\b/i, `<a${MAP.managePrefAttr}`) : tag));
+  }
+  /** Скрытая глобальная отписка — один раз, перед </body>. */
+  function addHiddenUnsubscribe(html) {
+    if (!MAP.hiddenUnsubscribe || /data-msys-unsubscribe/i.test(html)) return html;
     const body = html.lastIndexOf('</body>');
-    return body >= 0 ? html.slice(0, body) + snippet + html.slice(body) : html + snippet;
+    return body >= 0 ? html.slice(0, body) + MAP.hiddenUnsubscribe + html.slice(body) : html + MAP.hiddenUnsubscribe;
   }
   /** Цвет фона футера (последний background до адреса/Terms) — ссылкой этого цвета отписка «спрятана». */
   function footerBg(html) {
-    const anchor = Math.max(html.indexOf("iq_company_address_text"), html.indexOf("iq_terms_noreg_url"));
+    const anchor = Math.max(html.indexOf("ContentBlock['address']"), html.indexOf("iq_terms_noreg_url"));
     const part = anchor > 0 ? html.slice(0, anchor) : html;
     const all = [...part.matchAll(/background(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,6})\b/g)].map((m) => m[1].toLowerCase()).filter((c) => !/^#f{3}(f{3})?$/.test(c));
     return all.length ? all[all.length - 1] : '#ebeff6';
@@ -2298,7 +2302,7 @@ const RetKitDirect = (() => {
     };
   }
 
-  const VERSION = '0.28.0';
+  const VERSION = '0.28.1';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';

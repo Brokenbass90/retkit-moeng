@@ -1,7 +1,7 @@
 {
-  "_comment": "Футер UCC -> MoEngage (noreg). {LANG} = суффикс языка MoEngage (EN, PT…). Для рег-писем будет отдельная карта. Ссылка логотипа {{embedded.domain}}/traderoom/ -> как в переделанных EN/JA. afterTerms — вставка сразу после ссылки Terms (низ футера), {BG} = цвет фона футера (ссылка не видна); если Terms нет — перед </body>. unsubscribe_link → блок iq_unsubscribe (тогда скрытая afterTerms не добавляется). attributes — замена атрибутов ссылок (universal → universal-link MoEngage).",
+  "_comment": "Футер UCC -> MoEngage (noreg). {LANG} = суффикс языка MoEngage. Адрес — блок address (по компании пользователя). Отписка: видимой ссылке (href = блок iq_unsubscribe) добавляется data-msys-managepref=\"1\"; перед </body> — скрытый блок с data-msys-unsubscribe=\"1\", чтобы MoEngage не добавлял свой футер. attributes — замена атрибутов ссылок (universal → universal-link MoEngage).",
   "replace": {
-    "{{embedded.company_address}}": "{{ContentBlock['iq_company_address_text']}}",
+    "{{embedded.company_address}}": "{{ContentBlock['address']}}",
     "{{embedded.risk_warning}}": "{{ContentBlock['iq_risk_warning_noreg_{LANG}']}}",
     "{{embedded.company_terms_link}}": "{{ContentBlock['iq_terms_noreg_url']}}",
     "{{embedded.domain}}/traderoom/": "https://iqbroker.co/lp/multilink/asset?aff=7&amp;afftrack=mail_system&amp;retrack=system",
@@ -17,8 +17,9 @@
     "vi": "vi_VN",
     "fr": "fr_FR"
   },
-  "afterTerms": "<br><a data-msys-unsubscribe=\"1\" href=\"{{ContentBlock['iq_unsubscribe']}}\" style=\"color: {BG}; text-decoration: none;\">Manage your preference here</a>",
   "attributes": {
     " universal=\"true\"": " universal-link=\"true\""
-  }
+  },
+  "managePrefAttr": " data-msys-managepref=\"1\"",
+  "hiddenUnsubscribe": "<div style=\"display: none; font-size: 1px; line-height: 1px; max-height: 0; max-width: 0; opacity: 0; overflow: hidden;\"><a data-msys-unsubscribe=\"1\" href=\"{{ContentBlock['iq_unsubscribe']}}\">Manage your preference here</a></div>"
 }

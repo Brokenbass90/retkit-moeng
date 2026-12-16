@@ -66,7 +66,7 @@ const fetch = async (url, opts) => { calls.push(opts?.method || 'GET'); return {
 // 1. Вкладка UCC: кнопки, присутствие, карта = tools/ucc-footer-map.json
 const ucc = tab('ucc.int.iqoption.com', '/email-templates/15928/edit', { fetch });
 const exp = ucc.sandbox.__retkitUccExport;
-assert.deepEqual(JSON.parse(JSON.stringify(exp.MAP)), { replace: mapFile.replace, attributes: mapFile.attributes, moengageLocales: mapFile.moengageLocales, afterTerms: mapFile.afterTerms });
+assert.deepEqual(JSON.parse(JSON.stringify(exp.MAP)), { replace: mapFile.replace, attributes: mapFile.attributes, moengageLocales: mapFile.moengageLocales, managePrefAttr: mapFile.managePrefAttr, hiddenUnsubscribe: mapFile.hiddenUnsubscribe });
 assert.ok(ucc.dom.nodes.find((n) => n.id === 'retkit-ucc-pill'), 'одна кнопка RetKit');
 assert.ok(!ucc.dom.nodes.find((n) => n.id === 'retkit-ucc-export' && !n.removed), 'отдельной кнопки ZIP больше нет');
 await tick(); await tick();
@@ -82,16 +82,16 @@ const t = exp.transferFor(mail);
 assert.deepEqual([...t.locales.map((l) => l.mo)], ['Default', 'en_US', 'pt_PT']);
 assert.deepEqual([...t.skipped], ['RU']);
 assert.deepEqual([...t.empty], ['FR']);
-assert.match(t.locales[1].html, /iq_risk_warning_noreg_EN.*iq_company_address_text/s);
+assert.match(t.locales[1].html, /iq_risk_warning_noreg_EN.*ContentBlock\['address'\]/s);
 assert.match(t.locales[1].html, /iqbroker\.co\/lp\/multilink/);
-assert.match(t.locales[1].html, /iq_terms_noreg_url'\]\}\}">T<\/a><br><a data-msys-unsubscribe="1" href="\{\{ContentBlock\['iq_unsubscribe'\]\}\}"/, 'отписка сразу после Terms');
-assert.match(t.locales[2].html, /iq_unsubscribe'\]\}\}"[^>]*>Manage your preference here<\/a><\/body>|iq_unsubscribe/, 'без Terms — перед </body>');
-assert.equal(exp.applyFooter(t.locales[1].html, 'en').split('iq_unsubscribe').length, 2, 'не вставляется повторно');
+assert.match(t.locales[1].html, /<div style="display: none;[^"]*"><a data-msys-unsubscribe="1" href="\{\{ContentBlock\['iq_unsubscribe'\]\}\}">Manage your preference here<\/a><\/div>(<\/body>)?$/, 'скрытая глобальная отписка перед </body>');
+assert.equal(exp.applyFooter(t.locales[1].html, 'en').split('data-msys-unsubscribe').length, 2, 'не вставляется повторно');
 {
-  // Отписка UCC → блок MoEngage (без второй, скрытой); universal → universal-link.
-  const f = exp.applyFooter('<a href="https://x.com" universal="true">A</a><a href="{{embedded.company_terms_link}}">T</a><a href="{{embedded.unsubscribe_link}}">Unsub</a></body>', 'en');
-  assert.match(f, /<a href="\{\{ContentBlock\['iq_unsubscribe'\]\}\}">Unsub<\/a>/);
-  assert.equal(f.split('iq_unsubscribe').length, 2, 'скрытая отписка не добавляется, если своя уже есть');
+  // Видимая отписка → блок iq_unsubscribe + data-msys-managepref; скрытая глобальная — тоже есть; universal → universal-link.
+  const f = exp.applyFooter('<a href="https://x.com" universal="true">A</a><a href="{{embedded.company_terms_link}}">T</a><a style="color:red" href="{{embedded.unsubscribe_link}}">Unsub</a></body>', 'en');
+  assert.match(f, /<a data-msys-managepref="1" style="color:red" href="\{\{ContentBlock\['iq_unsubscribe'\]\}\}">Unsub<\/a>/);
+  assert.equal(f.split('data-msys-unsubscribe="1"').length, 2, 'скрытая глобальная отписка ровно одна');
+  assert.equal(exp.applyFooter(f, 'en'), f, 'повторный прогон ничего не меняет');
   assert.match(f, /universal-link="true"/);
   assert.doesNotMatch(f, / universal="true"/);
 }
@@ -144,7 +144,7 @@ assert.equal(done.failed, 1);
 assert.ok(done.results.some((r) => r.locale === 'pt_PT' && !r.ok));
 assert.deepEqual(locales, ['EN', 'EN_US']);
 assert.match(htmls.EN, /noreg_EN/);
-assert.match(htmls.EN, /data-msys-unsubscribe="1"[^>]*style="color: #[0-9a-f]{3,6};/, 'отписка цветом фона');
+assert.match(htmls.EN, /data-msys-unsubscribe="1"/, 'скрытая глобальная отписка');
 assert.equal(subjects.EN_US, 'Your code');
 assert.equal(active, 'EN', 'вернулись на исходную локаль');
 assert.ok(calls.every((m) => m === 'GET'), 'в UCC только GET');
