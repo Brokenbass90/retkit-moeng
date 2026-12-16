@@ -48,7 +48,17 @@
     if (!a) throw new Error('RetKit for MoEngage ещё не готов на этой вкладке');
     let existing = [];
     try { existing = await a.listLocales(); } catch (error) { throw new Error(`Не прочитал локали письма MoEngage: ${error?.message || error}`); }
-    if (!existing.length) throw new Error('Не вижу вкладок локалей — откройте письмо MoEngage на шаге контента');
+    if (!existing.length) {
+      // Подсказка по месту: письмо без локалей (есть только «+ Locale») или ещё не шаг Content.
+      const doc = root.document;
+      const hasAddLocale = [...doc.querySelectorAll('a,button,span,div')].some((e) => e.children.length < 3 && /^\+?\s*Locale$/i.test((e.textContent || '').trim()));
+      const hasSubject = [...doc.querySelectorAll('label,span,div')].some((e) => e.children.length < 2 && /^Subject\s*\*?$/i.test((e.textContent || '').trim()));
+      const err = new Error(hasAddLocale || hasSubject
+        ? 'В этом письме MoEngage ещё нет локалей — добавьте их через «+ Locale» (Default, es_ES…). Окно подхватит их само.'
+        : 'Это ещё не шаг с письмом — перейдите на шаг 2 «Content». Окно подхватит письмо само.');
+      err.code = 'NO_TABS';
+      throw err;
+    }
     const have = new Set(existing.map(localeKey));
     const write = transfer.locales.filter((l) => have.has(localeKey(l.mo))).map((l) => l.mo);
     const missing = transfer.locales.map((l) => l.mo).filter((mo) => !have.has(localeKey(mo)));
@@ -329,7 +339,20 @@
     async function showPlan(transfer, url = '') {
       body.textContent = '';
       let pl;
-      try { pl = await plan(transfer); } catch (error) { body.append(h('div', 'u-err', error?.message || String(error))); go.disabled = false; go.textContent = 'Повторить'; go.onclick = () => (url ? check() : render(pop, pushed)); reportPush(pushed, { state: 'error', error: error?.message || String(error) }); return; }
+      try { pl = await plan(transfer); } catch (error) {
+        body.append(h('div', 'u-err', error?.message || String(error))); go.disabled = false; go.textContent = 'Повторить'; go.onclick = () => (url ? check() : render(pop, pushed)); reportPush(pushed, { state: 'error', error: error?.message || String(error) });
+        // Нет вкладок локалей: ждём, пока человек перейдёт на Content / добавит локали, — и показываем план сам.
+        if (error?.code === 'NO_TABS') {
+          const started = Date.now();
+          const poll = async () => {
+            if (!pop.isConnected || Date.now() - started > 10 * 60 * 1000) return;
+            let n = 0; try { n = (await api()?.listLocales?.())?.length || 0; } catch {}
+            if (n) showPlan(transfer, url); else setTimeout(poll, 2000);
+          };
+          setTimeout(poll, 2000);
+        }
+        return;
+      }
       const src = h('div', 'u-mail on');
       src.append(h('b', null, transfer.name), h('span', `u-tag${envOf(transfer.host) === 'INT' ? ' int' : ''}`, envOf(transfer.host)), h('span', 'u-tag', transfer.microservice || '—'), h('span', 'u-tag', `${transfer.locales.length} лок.`));
       if (url) body.append(src);
