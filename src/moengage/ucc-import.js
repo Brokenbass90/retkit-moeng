@@ -48,6 +48,18 @@
     if (!a) throw new Error('RetKit for MoEngage ещё не готов на этой вкладке');
     let existing = [];
     try { existing = await a.listLocales(); } catch (error) { throw new Error(`Не прочитал локали письма MoEngage: ${error?.message || error}`); }
+    if (!existing.length && typeof a.hasNativeEditor === 'function' && a.hasNativeEditor() && typeof a.setSingleHtml === 'function') {
+      // Письмо без локалей (один HTML, напр. Flow): пишем туда EN из UCC (Default → en_US → первая).
+      const en = transfer.locales.find((l) => localeKey(l.mo) === 'EN') || transfer.locales.find((l) => /^EN(_|$)/.test(localeKey(l.mo))) || transfer.locales[0];
+      if (en) {
+        return {
+          name: transfer.name, id: transfer.id, microservice: transfer.microservice, env: envOf(transfer.host), single: true,
+          existing: ['EN'], write: [en.mo], missing: transfer.locales.map((l) => l.mo).filter((mo) => mo !== en.mo),
+          skipped: transfer.skipped || [], empty: transfer.empty || [],
+          placeholders: Object.keys(transfer.placeholders || {}), footerLeftovers: transfer.footerLeftovers || [],
+        };
+      }
+    }
     if (!existing.length) {
       // Подсказка по месту: письмо без локалей (есть только «+ Locale») или ещё не шаг Content.
       const doc = root.document;
@@ -118,7 +130,8 @@
       if (flushed && flushed.ok === false) throw new Error(`Не удалось досохранить текущую локаль: ${flushed.reason || ''}`);
       const p = await plan(transfer);
       if (!p.write.length) throw new Error(`В этом письме нет ни одной нужной локали (${p.missing.join(', ')}). Создайте письмо с локалями через Claude или выберите другое письмо.`);
-      for (const mo of p.missing) { onLocale(mo, 'fail', 'нет в этом письме MoEngage'); results.push({ locale: mo, ok: false, reason: 'нет в письме' }); }
+      if (p.single) say(`В письме MoEngage нет локалей — пишу один HTML из ${p.write[0]}; остальные локали UCC пропущены`, 'warn');
+      else for (const mo of p.missing) { onLocale(mo, 'fail', 'нет в этом письме MoEngage'); results.push({ locale: mo, ok: false, reason: 'нет в письме' }); }
       const origin = a.getActiveLocale?.() || '';
       const todo = transfer.locales.filter((l) => p.write.includes(l.mo));
       c?.setMultiLocaleBusy?.(true, `UCC 0/${todo.length}…`);
@@ -131,10 +144,12 @@
           onLocale(l.mo, 'run');
           try {
             const limit = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what}: нет ответа MoEngage ${Math.round(ms / 1000)} с`)), ms); })]).finally(() => clearTimeout(t)); };
-            try { await limit(openLocale(a, l.mo, l.html.length), 90 * 1000, 'переключение'); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            if (!p.single) {
+              try { await limit(openLocale(a, l.mo, l.html.length), 90 * 1000, 'переключение'); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            }
             lastProgress = Date.now();
             const t1 = Date.now();
-            const w = await limit(a.setLocaleHtmlStable(l.mo, l.html), 90 * 1000, 'запись');
+            const w = await limit(p.single ? a.setSingleHtml(l.html) : a.setLocaleHtmlStable(l.mo, l.html), 90 * 1000, 'запись');
             if (!w?.ok) throw new Error(`${w?.reason || 'MoEngage не удержал HTML'} [запись ${Math.round((Date.now() - t1) / 1000)} с]`);
             lastProgress = Date.now();
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
@@ -159,8 +174,8 @@
           onLocale(l.mo, 'run');
           try {
             await wait(800);
-            await openLocale(a, l.mo, l.html.length);
-            const w = await a.setLocaleHtmlStable(l.mo, l.html);
+            if (!p.single) await openLocale(a, l.mo, l.html.length);
+            const w = await (p.single ? a.setSingleHtml(l.html) : a.setLocaleHtmlStable(l.mo, l.html));
             if (!w?.ok) throw new Error(w?.reason || 'MoEngage не удержал HTML');
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
             await wait(300);
@@ -178,11 +193,11 @@
       } finally {
         c?.setMultiLocaleBusy?.(false);
       }
-      if (origin) { try { await a.switchLocale(origin); } catch {} }
+      if (origin && !p.single) { try { await a.switchLocale(origin); } catch {} }
       try { a.refreshUi?.(); } catch {}
       const ok = results.filter((r) => r.ok).length;
       const failed = results.length - ok;
-      if (p.missing.length) say(`Нет в этом письме: ${p.missing.join(', ')} — создайте письмо с этими локалями`, 'warn');
+      if (p.missing.length && !p.single) say(`Нет в этом письме: ${p.missing.join(', ')} — создайте письмо с этими локалями`, 'warn');
       say(failed ? `Перенесено ${ok} из ${results.length}` : `Перенесено ${ok} из ${results.length}. Проверьте и сохраните кампанию.`, failed ? 'warn' : 'ok');
       last = { ts: Date.now(), name: transfer.name, state: failed ? 'partial' : 'done', ok, failed, results, lines };
       diag('ucc.import.done', { name: transfer.name, ok, failed });
@@ -355,7 +370,8 @@
           const poll = async () => {
             if (!pop.isConnected || Date.now() - started > 10 * 60 * 1000) return;
             let n = 0; try { n = (await api()?.listLocales?.())?.length || 0; } catch {}
-            if (n) showPlan(transfer, url); else setTimeout(poll, 2000);
+            let ed = false; try { ed = Boolean(api()?.hasNativeEditor?.()); } catch {}
+            if (n || ed) showPlan(transfer, url); else setTimeout(poll, 2000);
           };
           setTimeout(poll, 2000);
         }
@@ -374,7 +390,8 @@
         chipBy.set(l.mo, c); chips.append(c);
       }
       const notes = [];
-      if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage («+ Locale»)');
+      if (pl.single) notes.push(`в письме MoEngage нет локалей — уйдёт один HTML из ${pl.write[0]}, остальные пропущены (нужны все — добавьте локали через «+ Locale»)`);
+      else if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage («+ Locale»)');
       if (pl.skipped.length) notes.push(`ещё ${pl.skipped.length} лок. UCC нет в MoEngage (${pl.skipped.join(', ')})`);
       if (notes.length) body.append(h('div', 'u-note', notes.join(' · ')));
       if (pl.empty.length) body.append(h('div', 'u-warn', `Пустые в UCC: ${pl.empty.join(', ')}`));

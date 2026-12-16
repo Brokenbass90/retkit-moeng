@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.4
+// @version      0.13.5
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -1761,7 +1761,7 @@
 
   root.__RetKitMoEngageCore = core;
   // Установленная версия — для подсказки «вышла новая версия» (её показывает RetKit UCC Export).
-  root.__RetKitMoEngageVersion = '0.13.4';
+  root.__RetKitMoEngageVersion = '0.13.5';
 
   if (typeof document === 'undefined' || !root.location || !isAllowedHost(root.location.hostname)) {
     return;
@@ -3326,7 +3326,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.4</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.5</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3351,7 +3351,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.13.4',
+        version: '0.13.5',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -4932,7 +4932,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.13.4 loaded');
+    console.log('[RetKit] MoEngage workspace v0.13.5 loaded');
   }
 
   boot();
@@ -7442,7 +7442,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.4',
+          clientVersion: '0.13.5',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -7869,6 +7869,18 @@ module.exports = { isRtlLocale, applyRtl };
     if (!a) throw new Error('RetKit for MoEngage ещё не готов на этой вкладке');
     let existing = [];
     try { existing = await a.listLocales(); } catch (error) { throw new Error(`Не прочитал локали письма MoEngage: ${error?.message || error}`); }
+    if (!existing.length && typeof a.hasNativeEditor === 'function' && a.hasNativeEditor() && typeof a.setSingleHtml === 'function') {
+      // Письмо без локалей (один HTML, напр. Flow): пишем туда EN из UCC (Default → en_US → первая).
+      const en = transfer.locales.find((l) => localeKey(l.mo) === 'EN') || transfer.locales.find((l) => /^EN(_|$)/.test(localeKey(l.mo))) || transfer.locales[0];
+      if (en) {
+        return {
+          name: transfer.name, id: transfer.id, microservice: transfer.microservice, env: envOf(transfer.host), single: true,
+          existing: ['EN'], write: [en.mo], missing: transfer.locales.map((l) => l.mo).filter((mo) => mo !== en.mo),
+          skipped: transfer.skipped || [], empty: transfer.empty || [],
+          placeholders: Object.keys(transfer.placeholders || {}), footerLeftovers: transfer.footerLeftovers || [],
+        };
+      }
+    }
     if (!existing.length) {
       // Подсказка по месту: письмо без локалей (есть только «+ Locale») или ещё не шаг Content.
       const doc = root.document;
@@ -7939,7 +7951,8 @@ module.exports = { isRtlLocale, applyRtl };
       if (flushed && flushed.ok === false) throw new Error(`Не удалось досохранить текущую локаль: ${flushed.reason || ''}`);
       const p = await plan(transfer);
       if (!p.write.length) throw new Error(`В этом письме нет ни одной нужной локали (${p.missing.join(', ')}). Создайте письмо с локалями через Claude или выберите другое письмо.`);
-      for (const mo of p.missing) { onLocale(mo, 'fail', 'нет в этом письме MoEngage'); results.push({ locale: mo, ok: false, reason: 'нет в письме' }); }
+      if (p.single) say(`В письме MoEngage нет локалей — пишу один HTML из ${p.write[0]}; остальные локали UCC пропущены`, 'warn');
+      else for (const mo of p.missing) { onLocale(mo, 'fail', 'нет в этом письме MoEngage'); results.push({ locale: mo, ok: false, reason: 'нет в письме' }); }
       const origin = a.getActiveLocale?.() || '';
       const todo = transfer.locales.filter((l) => p.write.includes(l.mo));
       c?.setMultiLocaleBusy?.(true, `UCC 0/${todo.length}…`);
@@ -7952,10 +7965,12 @@ module.exports = { isRtlLocale, applyRtl };
           onLocale(l.mo, 'run');
           try {
             const limit = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what}: нет ответа MoEngage ${Math.round(ms / 1000)} с`)), ms); })]).finally(() => clearTimeout(t)); };
-            try { await limit(openLocale(a, l.mo, l.html.length), 90 * 1000, 'переключение'); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            if (!p.single) {
+              try { await limit(openLocale(a, l.mo, l.html.length), 90 * 1000, 'переключение'); } catch (e) { throw new Error(`${e.message} [переключение ${Math.round((Date.now() - t0) / 1000)} с]`); }
+            }
             lastProgress = Date.now();
             const t1 = Date.now();
-            const w = await limit(a.setLocaleHtmlStable(l.mo, l.html), 90 * 1000, 'запись');
+            const w = await limit(p.single ? a.setSingleHtml(l.html) : a.setLocaleHtmlStable(l.mo, l.html), 90 * 1000, 'запись');
             if (!w?.ok) throw new Error(`${w?.reason || 'MoEngage не удержал HTML'} [запись ${Math.round((Date.now() - t1) / 1000)} с]`);
             lastProgress = Date.now();
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
@@ -7980,8 +7995,8 @@ module.exports = { isRtlLocale, applyRtl };
           onLocale(l.mo, 'run');
           try {
             await wait(800);
-            await openLocale(a, l.mo, l.html.length);
-            const w = await a.setLocaleHtmlStable(l.mo, l.html);
+            if (!p.single) await openLocale(a, l.mo, l.html.length);
+            const w = await (p.single ? a.setSingleHtml(l.html) : a.setLocaleHtmlStable(l.mo, l.html));
             if (!w?.ok) throw new Error(w?.reason || 'MoEngage не удержал HTML');
             if (!a.setSubject(l.subject)) throw new Error('не найдено поле Subject');
             await wait(300);
@@ -7999,11 +8014,11 @@ module.exports = { isRtlLocale, applyRtl };
       } finally {
         c?.setMultiLocaleBusy?.(false);
       }
-      if (origin) { try { await a.switchLocale(origin); } catch {} }
+      if (origin && !p.single) { try { await a.switchLocale(origin); } catch {} }
       try { a.refreshUi?.(); } catch {}
       const ok = results.filter((r) => r.ok).length;
       const failed = results.length - ok;
-      if (p.missing.length) say(`Нет в этом письме: ${p.missing.join(', ')} — создайте письмо с этими локалями`, 'warn');
+      if (p.missing.length && !p.single) say(`Нет в этом письме: ${p.missing.join(', ')} — создайте письмо с этими локалями`, 'warn');
       say(failed ? `Перенесено ${ok} из ${results.length}` : `Перенесено ${ok} из ${results.length}. Проверьте и сохраните кампанию.`, failed ? 'warn' : 'ok');
       last = { ts: Date.now(), name: transfer.name, state: failed ? 'partial' : 'done', ok, failed, results, lines };
       diag('ucc.import.done', { name: transfer.name, ok, failed });
@@ -8176,7 +8191,8 @@ module.exports = { isRtlLocale, applyRtl };
           const poll = async () => {
             if (!pop.isConnected || Date.now() - started > 10 * 60 * 1000) return;
             let n = 0; try { n = (await api()?.listLocales?.())?.length || 0; } catch {}
-            if (n) showPlan(transfer, url); else setTimeout(poll, 2000);
+            let ed = false; try { ed = Boolean(api()?.hasNativeEditor?.()); } catch {}
+            if (n || ed) showPlan(transfer, url); else setTimeout(poll, 2000);
           };
           setTimeout(poll, 2000);
         }
@@ -8195,7 +8211,8 @@ module.exports = { isRtlLocale, applyRtl };
         chipBy.set(l.mo, c); chips.append(c);
       }
       const notes = [];
-      if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage («+ Locale»)');
+      if (pl.single) notes.push(`в письме MoEngage нет локалей — уйдёт один HTML из ${pl.write[0]}, остальные пропущены (нужны все — добавьте локали через «+ Locale»)`);
+      else if (pl.missing.length) notes.push('пунктир — нет в этом письме MoEngage («+ Locale»)');
       if (pl.skipped.length) notes.push(`ещё ${pl.skipped.length} лок. UCC нет в MoEngage (${pl.skipped.join(', ')})`);
       if (notes.length) body.append(h('div', 'u-note', notes.join(' · ')));
       if (pl.empty.length) body.append(h('div', 'u-warn', `Пустые в UCC: ${pl.empty.join(', ')}`));
@@ -10952,7 +10969,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.4');
+    setTextContentIfChanged(version, 'v0.13.5');
     return true;
   }
 
@@ -11088,7 +11105,9 @@ module.exports = { isRtlLocale, applyRtl };
       document.getElementById(IDS.doctorPopover)?.contains?.(element) ||
       document.getElementById(IDS.addLocalePopover)?.contains?.(element) ||
       document.getElementById(IDS.localeLoading)?.contains?.(element) ||
-      document.getElementById('retkit-mo-launcher')?.contains?.(element)
+      document.getElementById('retkit-mo-launcher')?.contains?.(element) ||
+      // Любые окна RetKit (перенос из UCC, инбокс-тест…): их чипы локалей нельзя принять за вкладки MoEngage.
+      Boolean((element.nodeType === 1 ? element : element.parentElement)?.closest?.('[id^="retkit-"],[id^="retkit_"]'))
     ));
   }
 
@@ -14536,6 +14555,21 @@ module.exports = { isRtlLocale, applyRtl };
     };
   }
 
+  async function setNativeSingleHtml(html) {
+    if (discoverNativeLocaleTabs().length) return { ok: false, reason: 'В письме есть вкладки локалей — пишу по локалям, не в один HTML' };
+    if (!getNativeEditorOutsideWorkspace() && !document.querySelector('.CodeMirror')) return { ok: false, reason: 'Не найден HTML-редактор MoEngage (шаг Content)' };
+    const commit = root.__RetKitMoEngageCore?.commitNativeHtml;
+    if (typeof commit !== 'function') return { ok: false, reason: 'Native commit helper is unavailable' };
+    const next = String(html ?? '');
+    const equivalent = root.__RetKitMoEngageCore?.htmlEquivalentForSync;
+    const same = (a, b) => (typeof equivalent === 'function' ? equivalent(a, b) : a === b);
+    const result = await Promise.resolve(commit(next, { fast: false, locale: 'EN' }));
+    await wait(400);
+    const actual = String(getNativeEditorOutsideWorkspace()?.getValue?.() || '');
+    const ok = Boolean(result?.ok) && same(actual, next);
+    return { ok, reason: ok ? '' : (result?.reason || 'MoEngage не удержал HTML') };
+  }
+
   async function verifyNativeLocaleHtmlFast(locale, expectedHtml) {
     const wanted = displayLocale(locale);
     if (!wanted) return { ok: false, locale: wanted, reason: 'Locale is empty' };
@@ -14583,6 +14617,9 @@ module.exports = { isRtlLocale, applyRtl };
     setLocaleHtml: (locale, html, options) => setNativeLocaleHtml(locale, html, options),
     setLocaleHtmlFast: (locale, html, options) => setNativeLocaleHtmlFast(locale, html, options),
     setLocaleHtmlStable: (locale, html, options) => setNativeLocaleHtmlStable(locale, html, options),
+    // Письмо без вкладок локалей (один HTML, напр. Flow): есть ли редактор и запись прямо в него.
+    hasNativeEditor: () => Boolean(getNativeEditorOutsideWorkspace()) || Boolean(document.querySelector('.CodeMirror')),
+    setSingleHtml: (html) => setNativeSingleHtml(html),
     verifyLocaleHtmlFast: (locale, html) => verifyNativeLocaleHtmlFast(locale, html),
     refreshUi: () => { updateLocaleUi(true); syncSubjectFromMoEngage(true); },
     getSubject: () => {
@@ -14749,7 +14786,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.4' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.5' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -14775,7 +14812,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.4 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.5 loaded');
   }
 
   bootBridge();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.4
+// @version      0.13.5
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @require      https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/src/retkit-moengage.user.js
@@ -1111,7 +1111,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.4');
+    setTextContentIfChanged(version, 'v0.13.5');
     return true;
   }
 
@@ -1247,7 +1247,9 @@
       document.getElementById(IDS.doctorPopover)?.contains?.(element) ||
       document.getElementById(IDS.addLocalePopover)?.contains?.(element) ||
       document.getElementById(IDS.localeLoading)?.contains?.(element) ||
-      document.getElementById('retkit-mo-launcher')?.contains?.(element)
+      document.getElementById('retkit-mo-launcher')?.contains?.(element) ||
+      // Любые окна RetKit (перенос из UCC, инбокс-тест…): их чипы локалей нельзя принять за вкладки MoEngage.
+      Boolean((element.nodeType === 1 ? element : element.parentElement)?.closest?.('[id^="retkit-"],[id^="retkit_"]'))
     ));
   }
 
@@ -4695,6 +4697,21 @@
     };
   }
 
+  async function setNativeSingleHtml(html) {
+    if (discoverNativeLocaleTabs().length) return { ok: false, reason: 'В письме есть вкладки локалей — пишу по локалям, не в один HTML' };
+    if (!getNativeEditorOutsideWorkspace() && !document.querySelector('.CodeMirror')) return { ok: false, reason: 'Не найден HTML-редактор MoEngage (шаг Content)' };
+    const commit = root.__RetKitMoEngageCore?.commitNativeHtml;
+    if (typeof commit !== 'function') return { ok: false, reason: 'Native commit helper is unavailable' };
+    const next = String(html ?? '');
+    const equivalent = root.__RetKitMoEngageCore?.htmlEquivalentForSync;
+    const same = (a, b) => (typeof equivalent === 'function' ? equivalent(a, b) : a === b);
+    const result = await Promise.resolve(commit(next, { fast: false, locale: 'EN' }));
+    await wait(400);
+    const actual = String(getNativeEditorOutsideWorkspace()?.getValue?.() || '');
+    const ok = Boolean(result?.ok) && same(actual, next);
+    return { ok, reason: ok ? '' : (result?.reason || 'MoEngage не удержал HTML') };
+  }
+
   async function verifyNativeLocaleHtmlFast(locale, expectedHtml) {
     const wanted = displayLocale(locale);
     if (!wanted) return { ok: false, locale: wanted, reason: 'Locale is empty' };
@@ -4742,6 +4759,9 @@
     setLocaleHtml: (locale, html, options) => setNativeLocaleHtml(locale, html, options),
     setLocaleHtmlFast: (locale, html, options) => setNativeLocaleHtmlFast(locale, html, options),
     setLocaleHtmlStable: (locale, html, options) => setNativeLocaleHtmlStable(locale, html, options),
+    // Письмо без вкладок локалей (один HTML, напр. Flow): есть ли редактор и запись прямо в него.
+    hasNativeEditor: () => Boolean(getNativeEditorOutsideWorkspace()) || Boolean(document.querySelector('.CodeMirror')),
+    setSingleHtml: (html) => setNativeSingleHtml(html),
     verifyLocaleHtmlFast: (locale, html) => verifyNativeLocaleHtmlFast(locale, html),
     refreshUi: () => { updateLocaleUi(true); syncSubjectFromMoEngage(true); },
     getSubject: () => {
@@ -4908,7 +4928,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.4' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.5' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4934,7 +4954,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.4 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.5 loaded');
   }
 
   bootBridge();
