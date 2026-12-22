@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.10
+// @version      0.13.11
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -1763,7 +1763,7 @@
 
   root.__RetKitMoEngageCore = core;
   // Установленная версия — для подсказки «вышла новая версия» (её показывает RetKit UCC Export).
-  root.__RetKitMoEngageVersion = '0.13.10';
+  root.__RetKitMoEngageVersion = '0.13.11';
 
   if (typeof document === 'undefined' || !root.location || !isAllowedHost(root.location.hostname)) {
     return;
@@ -3328,7 +3328,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.10</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.11</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3353,7 +3353,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.13.10',
+        version: '0.13.11',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -4934,7 +4934,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.13.10 loaded');
+    console.log('[RetKit] MoEngage workspace v0.13.11 loaded');
   }
 
   boot();
@@ -7444,7 +7444,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.10',
+          clientVersion: '0.13.11',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -8147,6 +8147,11 @@ module.exports = { isRtlLocale, applyRtl };
     injectStyle();
     const pop = h('div'); pop.id = POP_ID;
     root.document.body.appendChild(pop);
+    // Перенос идёт через RetKit — открываем его сразу, если письмо на шаге Content, а RetKit закрыт.
+    try {
+      const c = core();
+      if (c?.openWorkspace && !c.isWorkspaceOpen?.() && root.document.querySelector('.CodeMirror')) c.openWorkspace();
+    } catch {}
     await render(pop, pushed);
   }
 
@@ -8201,17 +8206,24 @@ module.exports = { isRtlLocale, applyRtl };
       body.textContent = '';
       if (!url) { go.disabled = true; go.textContent = 'Вставьте ссылку UCC'; return; }
       if (!link().parseUrl?.(url) && !/^\d+$/.test(url)) { body.append(h('div', 'u-warn', 'Нужна ссылка вида …/email-templates/4097/edit или …/presets/121/edit')); go.disabled = true; go.textContent = 'Вставьте ссылку UCC'; return; }
-      go.disabled = true; go.textContent = 'Читаю из UCC…';
+      go.disabled = true;
+      // Видно, что идёт и сколько: чтение из UCC → поиск локалей MoEngage (секунды в кнопке).
+      const t0 = Date.now(); let stage = 'Читаю из UCC'; let tPull = 0;
+      const tick = () => { if (my === token && go.disabled) go.textContent = `${stage}… ${Math.round((Date.now() - t0) / 1000)} с`; };
+      tick(); const ticker = (root.setInterval || setInterval)(tick, 1000);
       try {
         const transfer = await pullFresh(url);
         if (my !== token) return;
+        tPull = Date.now() - t0; stage = 'Смотрю локали MoEngage'; tick();
         srcUrl = url; saveSrc(url);
         await showPlan(transfer, url);
+        diag('ucc.import.timing', { pullMs: tPull, planMs: Date.now() - t0 - tPull });
       } catch (error) {
+        diag('ucc.import.timing', { pullMs: tPull || Date.now() - t0, failed: true });
         if (my !== token) return;
         body.append(h('div', 'u-err', error?.message || String(error)));
         go.disabled = false; go.textContent = 'Повторить'; go.onclick = check;
-      }
+      } finally { (root.clearInterval || (() => {}))(ticker); }
     }
     if (input.value) check();
 
@@ -11008,7 +11020,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.10');
+    setTextContentIfChanged(version, 'v0.13.11');
     return true;
   }
 
@@ -14843,7 +14855,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.10' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.11' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -14869,7 +14881,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.10 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.11 loaded');
   }
 
   bootBridge();
