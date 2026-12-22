@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.3
+// @version      0.28.4
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -2296,7 +2296,7 @@ const RetKitDirect = (() => {
     };
   }
 
-  const VERSION = '0.28.3';
+  const VERSION = '0.28.4';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -2536,8 +2536,13 @@ const RetKitDirect = (() => {
         go.style.cursor = state === 'ready' ? 'pointer' : 'not-allowed';
         go.style.background = state === 'ready' ? (target && envName(target.host) === 'PROD' ? '#b45309' : C.green) : '#334155';
       }
+      // Каждая проверка получает номер; рисует только последняя (иначе два одновременных
+      // check — ввод ссылки и клик по письму — рисовали карточку цели дважды).
+      let checkSeq = 0;
+      let mismatch = false;
       async function check() {
         if (busy) return;
+        const my = ++checkSeq;
         result.textContent = ''; status.textContent = ''; alt.style.display = 'none';
         target = parseTarget(input.value, toHost, srcKind);
         if (!target) {
@@ -2548,6 +2553,8 @@ const RetKitDirect = (() => {
         setGo('off', 'Читаю…');
         try {
           const [src, dst] = await Promise.all([source.collect(), readOther(target.host, target.id, target.kind)]);
+          if (my !== checkSeq) return;
+          result.textContent = '';
           const dstMap = new Map((dst.locales || []).map((l) => [String(l.locale?.short_name || l.locale?.name || '').toLowerCase(), l]));
           const srcCodes = src.locales.map((l) => l.code.toLowerCase());
           const create = srcCodes.filter((c) => !dstMap.has(c));
@@ -2555,6 +2562,7 @@ const RetKitDirect = (() => {
           const same = srcCodes.filter((c) => dstMap.has(c) && !changed.includes(c));
           const onlyTarget = [...dstMap.keys()].filter((c) => c && !srcCodes.includes(c));
           const sameName = !src.name || dst.name === src.name;
+          mismatch = !sameName;
           const card = el2('div', `display:flex;gap:8px;align-items:center;padding:9px 11px;border-radius:10px;background:${C.card};border:1px solid ${sameName ? C.line : '#b45309'}`);
           card.append(el2('span', `padding:1px 6px;border-radius:5px;font:700 10px system-ui,sans-serif;background:${envName(target.host) === 'PROD' ? '#78350f' : '#1e3a8a'}`, envName(target.host)));
           card.append(el2('span', `color:${target.kind === 'preset' ? '#c4b5fd' : C.mute};font-size:12px`, wordOf(target.kind)));
@@ -2599,12 +2607,15 @@ const RetKitDirect = (() => {
             box.remove();
           };
         } catch (error) {
+          if (my !== checkSeq) return;
           setGo('off', 'Не получилось прочитать');
           result.append(el2('div', 'color:#fecaca', `✕ ${error?.message || error}`));
         }
       }
       go.onclick = async () => {
         if (go.disabled || !target || busy) return;
+        // Боевое письмо с другим именем — только после явного подтверждения.
+        if (envName(target.host) === 'PROD' && mismatch && !W.confirm?.(`Залить в БОЕВОЕ письмо UCC #${target.id}? Его имя не совпадает с письмом в студии — перезапишутся его локали.`)) return;
         busy = true; setGo('off', 'Собираю локали…'); status.style.color = C.mute; status.textContent = '';
         try {
           // Каждый раз — свежие локали источника: поправили в студии → заливаем исправленное.
