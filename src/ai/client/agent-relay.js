@@ -97,6 +97,99 @@
     return { locale: wanted, html, hash: stableHash(html), note: `Человек снова на ${current}.`, ...lintHint() };
   }
 
+  // ─── Разрешение человека на запись ───────────────────────────────────────
+  // Любое действие агента, которое что-то меняет (HTML, тема, перенос из UCC, инбокс-тест
+  // за превью Mailgun), сначала показывается человеку окном «Разрешить / Отклонить».
+  // Без клика ничего не выполняется; нет ответа 5 минут — отказ.
+  const APPROVE_ID = 'retkit-agent-approve';
+  function approve({ title, lines = [], timeoutMs = 5 * 60 * 1000 } = {}) {
+    const doc = root.document;
+    if (!doc?.body) return Promise.resolve(false);
+    doc.getElementById(APPROVE_ID)?.remove();
+    return new Promise((resolve) => {
+      const box = doc.createElement('div');
+      box.id = APPROVE_ID;
+      box.setAttribute('role', 'dialog');
+      box.style.cssText = 'position:fixed;right:24px;bottom:90px;z-index:2147483646;width:min(420px,92vw);background:#0f1724;color:#e6edf6;border:1px solid #3b5ea8;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:16px 18px;font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif';
+      const h = doc.createElement('div'); h.style.cssText = 'font-weight:700;margin-bottom:6px'; h.textContent = '🤖 Агент просит разрешение';
+      const t = doc.createElement('div'); t.style.cssText = 'font-weight:600;margin-bottom:6px;color:#fff'; t.textContent = String(title || 'Действие');
+      const ul = doc.createElement('div'); ul.style.cssText = 'color:#a9b8cc;font-size:13px;margin-bottom:12px;white-space:pre-wrap;max-height:220px;overflow:auto';
+      ul.textContent = lines.filter(Boolean).map((x) => `• ${x}`).join('\n');
+      const row = doc.createElement('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+      const no = doc.createElement('button'); no.type = 'button'; no.textContent = 'Отклонить';
+      no.style.cssText = 'padding:8px 14px;border-radius:9px;border:1px solid #39465a;background:#1a2433;color:#e6edf6;cursor:pointer';
+      const yes = doc.createElement('button'); yes.type = 'button'; yes.textContent = 'Разрешить';
+      yes.style.cssText = 'padding:8px 14px;border-radius:9px;border:0;background:#3b6cf6;color:#fff;font-weight:600;cursor:pointer';
+      row.append(no, yes); box.append(h, t, ul, row); doc.body.appendChild(box);
+      let done = false;
+      const finish = (ok) => { if (done) return; done = true; clearTimeout(timer); box.remove(); try { root.__RetKitDiagnostics?.breadcrumb?.('agent.approve', { title: String(title || ''), ok }); } catch {} resolve(ok); };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      yes.addEventListener('click', () => finish(true));
+      no.addEventListener('click', () => finish(false));
+    });
+  }
+  async function requireApproval(spec) {
+    if (!(await approve(spec))) throw new Error('Человек не разрешил (или не ответил 5 минут). Ничего не изменено.');
+  }
+
+  // Скриншот Mailgun → маленький JPEG, чтобы агенту хватило размера ответа.
+  function shrinkShot(dataUrl, width = 520) {
+    return new Promise((resolve) => {
+      try {
+        const img = new root.Image();
+        img.onload = () => {
+          try {
+            const k = Math.min(1, width / (img.naturalWidth || width));
+            const c = root.document.createElement('canvas');
+            c.width = Math.round((img.naturalWidth || width) * k); c.height = Math.round((img.naturalHeight || width) * k);
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            resolve(c.toDataURL('image/jpeg', 0.72));
+          } catch { resolve(''); }
+        };
+        img.onerror = () => resolve('');
+        img.src = dataUrl;
+      } catch { resolve(''); }
+    });
+  }
+
+  async function inboxTest({ max_clients: maxClients = 5 } = {}) {
+    requireWorkspace();
+    const MG = root.RetKitMailgun;
+    if (!MG?.run) throw new Error('Инбокс-тест недоступен: нужен RetKit UCC Export 0.27+ в этом браузере и вход в свой Mailgun.');
+    const api = ws();
+    const html = String(api.getCurrentHtml?.() || '');
+    if (!bodyHasContent(html)) throw new Error('В открытой локали пустое письмо — тестировать нечего.');
+    const locale = normLocale(api.getActiveLocale?.());
+    const subject = String(api.getSubject?.() || bridge()?.getSubject?.() || '') || `RetKit ${locale}`;
+    const catalog = MG.cached?.() || await MG.status?.();
+    const clients = (MG.pickDefaults?.(catalog?.clients || []) || []).slice(0, Math.max(1, Math.min(10, Number(maxClients) || 5)));
+    if (!clients.length) throw new Error('Mailgun не отдал список клиентов — откройте «Inbox test» один раз руками и войдите в Mailgun.');
+    const left = catalog?.quota?.remaining;
+    await requireApproval({ title: `Инбокс-тест локали ${locale} в Mailgun`, lines: [`${clients.length} превью из тарифа${left != null ? ` (осталось ${left})` : ''}`, `Тема: ${subject}`] });
+    const r = await MG.run({ name: `RetKit agent ${locale}`, subject, html, clients });
+    const shots = [];
+    for (const s of r.shots || []) shots.push({ name: s.name, os: s.os, image: await shrinkShot(s.data) });
+    return { locale, testUrl: r.testUrl, quota: r.quota || null, missing: r.missing || 0, shots };
+  }
+
+  async function setSubject({ subject, locale } = {}) {
+    requireWorkspace();
+    const next = String(subject ?? '').trim();
+    if (!next) throw new Error('Пустая тема — не записываю.');
+    if (locale && normLocale(locale) !== normLocale(ws().getActiveLocale?.())) {
+      const ok = await bridge()?.switchLocale?.(normLocale(locale));
+      if (!ok) throw new Error(`Не открылась локаль ${normLocale(locale)}.`);
+    }
+    const cur = normLocale(ws().getActiveLocale?.());
+    const before = String(bridge()?.getSubject?.() || '');
+    if (before.trim() === next) return { ok: true, changed: false, locale: cur, subject: before };
+    await requireApproval({ title: `Заменить тему локали ${cur}`, lines: [`было: ${before || '(пусто)'}`, `станет: ${next}`] });
+    if (!bridge()?.setSubject?.(next)) throw new Error('Не нашлось поле Subject в MoEngage.');
+    await new Promise((r) => setTimeout(r, 300));
+    const got = String(bridge()?.getSubject?.() || '');
+    return { ok: got.trim() === next, changed: true, locale: cur, subject: got, note: 'Кампанию в MoEngage человек сохраняет сам.' };
+  }
+
   async function writeEmail({ html, based_on_hash: basedOn } = {}) {
     requireWorkspace();
     const api = ws();
@@ -106,6 +199,8 @@
     if (stableHash(current) !== String(basedOn)) throw new Error('Письмо изменилось после чтения (человек правит?). Перечитайте moengage_read_email и повторите.');
     if (!bodyHasContent(next)) throw new Error('В новом HTML пустой <body> — не записываю, чтобы не стереть письмо.');
     if (next === current) return { ok: true, changed: false };
+    await requireApproval({ title: `Записать новый HTML в локаль ${normLocale(api.getActiveLocale?.())}`, lines: [`было ${current.length} символов, станет ${next.length}`, 'Кампанию в MoEngage вы потом сохраняете сами'] });
+    if (stableHash(String(api.getCurrentHtml() || '')) !== String(basedOn)) throw new Error('Пока ждали разрешения, письмо изменилось. Перечитайте и повторите.');
     const ok = await api.setHtml(next);
     try { root.__RetKitDiagnostics?.breadcrumb?.('agent.write', { locale: api.getActiveLocale?.(), length: next.length }); } catch {}
     return { ok: ok !== false, changed: true, locale: normLocale(api.getActiveLocale?.()), hash: stableHash(String(api.getCurrentHtml() || '')),
@@ -133,8 +228,20 @@
       requireWorkspace();
       const imp = root.__RetKitUccImport;
       if (!imp) throw new Error('Перенос из UCC недоступен в этой версии RetKit');
-      return imp.agent({ apply: args?.apply === true, applySender: args?.apply_sender === true, id: args?.id });
+      if (args?.apply !== true) return imp.agent({ apply: false, id: args?.id });
+      const preview = await imp.agent({ apply: false, id: args?.id });
+      if (preview?.choose) return preview;
+      const p = preview?.plan || {};
+      await requireApproval({ title: `Перенести письмо UCC «${p.name || ''}» (${p.env || ''}) в это письмо MoEngage`, lines: [
+        `перепишет HTML и тему локалей: ${(p.write || []).join(', ') || '—'}`,
+        (p.missing || []).length ? `недостающие создаст через «+ Locale»: ${p.missing.join(', ')}` : '',
+        (p.skipped || []).length ? `в MoEngage нет, пропустит: ${p.skipped.join(', ')}` : '',
+        'старое можно вернуть кнопкой «↶ Original»; кампанию сохраняете вы',
+      ] });
+      return imp.agent({ apply: true, id: args?.id });
     }
+    if (tool === 'set_subject') return setSubject(args || {});
+    if (tool === 'inbox_test') return inboxTest(args || {});
     if (tool === 'validator') { requireWorkspace(); return { issues: ws().getValidatorIssues?.() || [] }; }
     if (tool === 'lint_locales') {
       requireWorkspace();
@@ -296,5 +403,5 @@
     if (relayWindow && relayWindow.closed && agentState.relay !== 'off') setButton('off');
   }
 
-  root.__RetKitAgentRelay = { snapshot, ensureUi, run, stableHash, bodyHasContent, studioUrl, connect, copyPrompt, getState, subscribe, feedText };
+  root.__RetKitAgentRelay = { snapshot, approve, ensureUi, run, stableHash, bodyHasContent, studioUrl, connect, copyPrompt, getState, subscribe, feedText };
 })(typeof window !== 'undefined' ? window : globalThis);

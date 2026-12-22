@@ -1,3 +1,4 @@
+/* global unsafeWindow */
 /**
  * public/inbox-test.js — окно «Инбокс-тесты»: как письмо выглядит в почтовых клиентах
  * (Gmail, Outlook, Apple Mail…). Как в Litmus: выбрал локали и клиенты → «Запустить» →
