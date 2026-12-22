@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.2
+// @version      0.28.3
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -2296,7 +2296,7 @@ const RetKitDirect = (() => {
     };
   }
 
-  const VERSION = '0.28.2';
+  const VERSION = '0.28.3';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -3825,7 +3825,7 @@ const RetKitDirect = (() => {
     const agent = () => W.__RetKitAgentRelay;
     startDirect('moengage',
       async (tool, args) => { if (!agent()?.run) throw new Error('RetKit for MoEngage не загрузился на этой вкладке'); return agent().run(tool, args); },
-      async () => ({ ...(await (agent()?.snapshot?.() || Promise.resolve({ workspaceOpen: Boolean(document.getElementById('retkit-mo-workspace')) }))), url: location.href }));
+      async () => ({ ...(agent()?.pulse?.() || { workspaceOpen: Boolean(document.getElementById('retkit-mo-workspace')) }), url: location.href }));
   }
 })();
 

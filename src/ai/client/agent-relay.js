@@ -45,10 +45,25 @@
     if (core()?.isMultiLocaleBusy?.()) throw new Error('RetKit сейчас обходит локали (поиск или замена) — подождите и повторите.');
   }
 
+  // Локали для статуса: полный поиск вкладок бывает долгим (большая страница, фоновая вкладка),
+  // поэтому ждём его не больше 2,5 с, иначе отдаём последний известный список.
+  let lastLocales = [];
+  async function quickLocales() {
+    const api = ws();
+    try {
+      const found = await Promise.race([Promise.resolve(api?.listLocales?.() || []), new Promise((r) => setTimeout(() => r(null), 2500))]);
+      if (Array.isArray(found) && found.length) lastLocales = found;
+    } catch {}
+    return lastLocales;
+  }
+  /** Короткий статус для каждого опроса студии — без поиска вкладок. */
+  function pulse() {
+    const api = ws();
+    return { workspaceOpen: workspaceOpen(), page: root.location?.pathname || '', locale: normLocale(api?.getActiveLocale?.()), locales: lastLocales.map(normLocale) };
+  }
   async function snapshot() {
     const api = ws();
-    let locales = [];
-    try { locales = await api?.listLocales?.() || []; } catch {}
+    const locales = await quickLocales();
     const html = workspaceOpen() ? String(api?.getCurrentHtml?.() || '') : '';
     return {
       workspaceOpen: workspaceOpen(),
@@ -403,5 +418,5 @@
     if (relayWindow && relayWindow.closed && agentState.relay !== 'off') setButton('off');
   }
 
-  root.__RetKitAgentRelay = { snapshot, approve, ensureUi, run, stableHash, bodyHasContent, studioUrl, connect, copyPrompt, getState, subscribe, feedText };
+  root.__RetKitAgentRelay = { snapshot, pulse, approve, ensureUi, run, stableHash, bodyHasContent, studioUrl, connect, copyPrompt, getState, subscribe, feedText };
 })(typeof window !== 'undefined' ? window : globalThis);
