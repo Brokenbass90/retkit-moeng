@@ -1,5 +1,5 @@
 {
-  "_comment": "Футер UCC -> MoEngage (noreg). {LANG} = суффикс языка MoEngage. Адрес — блок address (по компании пользователя). Отписка: видимой ссылке (href = блок iq_unsubscribe) добавляется data-msys-managepref=\"1\"; перед </body> — скрытый блок с data-msys-unsubscribe=\"1\", чтобы MoEngage не добавлял свой футер. attributes — замена атрибутов ссылок (universal → universal-link MoEngage).",
+  "_comment": "Футер UCC -> MoEngage (noreg). {LANG} = суффикс языка MoEngage. Адрес — блок address (по компании пользователя). Отписка: видимой ссылке (href = блок iq_unsubscribe) добавляется data-msys-managepref=\"1\"; скрытой глобальной отписки нет. attributes — замена атрибутов ссылок (universal → universal-link MoEngage).",
   "replace": {
     "{{embedded.company_address}}": "{{ContentBlock['address']}}",
     "{{embedded.risk_warning}}": "{{ContentBlock['iq_risk_warning_noreg_{LANG}']}}",
@@ -20,6 +20,5 @@
   "attributes": {
     " universal=\"true\"": " universal-link=\"true\""
   },
-  "managePrefAttr": " data-msys-managepref=\"1\"",
-  "hiddenUnsubscribe": "<div style=\"display: none; font-size: 1px; line-height: 1px; max-height: 0; max-width: 0; opacity: 0; overflow: hidden;\"><a data-msys-unsubscribe=\"1\" href=\"{{ContentBlock['iq_unsubscribe']}}\">Manage your preference here</a></div>"
+  "managePrefAttr": " data-msys-managepref=\"1\""
 }

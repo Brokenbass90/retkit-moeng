@@ -94,9 +94,13 @@
     const seen = () => { try { return (a.seenLocaleTabs?.() || []).map(localeKey); } catch { return []; } };
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (cancelled) throw new Error('остановлено');
-      // После создания локалей MoEngage перерисовывает вкладки — старые ссылки на них уже не годятся.
-      try { a.invalidateLocales?.(); } catch {}
-      if (attempt > 0 && a.seenLocaleTabs && !seen().includes(want)) break; // вкладки нет вовсе — не ждём ещё минуту
+      // Повторная попытка: MoEngage мог перерисовать вкладки — пересобираем их список заново
+      // (сброс без пересборки оставлял RetKit «без вкладок»).
+      // Первая попытка — тоже пересборка, если нужной вкладки RetKit сейчас не видит (MoEngage перерисовал ряд вкладок).
+      if (attempt > 0 || (a.seenLocaleTabs && !seen().includes(want))) {
+        try { a.invalidateLocales?.(); await a.listLocales?.(); } catch {}
+        if (a.seenLocaleTabs && !seen().includes(want)) break; // вкладки нет вовсе — не ждём ещё минуту
+      }
       // Перед кликом — дождаться, пока прошлое переключение осело (вкладка не меняется 600 мс).
       for (let stable = 0, prev = current(), guard = 0; stable < 3 && guard < 40; guard += 1) { await wait(200); const cur = current(); stable = cur === prev ? stable + 1 : 0; prev = cur; }
       if (current() === want) return;
@@ -153,9 +157,9 @@
         if (added?.pending) say(`MoEngage не добавил: ${added.missing.join(', ')} — нажмите «+ Locale» → Add сами, потом «Перелить ещё раз»`, 'warn');
         else if (added?.missing?.length) say(`Нет в списке MoEngage, пропускаю: ${added.missing.join(', ')}`, 'warn');
         if (!added?.ok && !added?.added?.length && !added?.pending) say(`Локали не созданы: ${added?.reason || 'MoEngage не ответил'}`, 'warn');
-        try { a.invalidateLocales?.(); } catch {}
         await wait(1500);
-        p = await plan(transfer);
+        try { a.invalidateLocales?.(); } catch {}
+        p = await plan(transfer); // plan → listLocales пересобирает список вкладок
         try { onPlan(p); } catch {}
       }
       if (!p.write.length) throw new Error(`В этом письме нет ни одной нужной локали (${p.missing.join(', ')}). Создайте письмо с локалями через Claude или выберите другое письмо.`);
@@ -622,9 +626,11 @@
           if (!started || (data.lastId || 0) < after) { after = data.lastId || 0; saveAfter(after); started = true; continue; }
           for (const m of data.messages || []) { after = Math.max(after, m.id); saveAfter(after); if (m.from === 'claude') await handle(m); }
         } catch {
-          // Мост RetKit не запущен — реже (5 с → 1 мин), чтобы не засорять консоль.
+          // Локальный мост RetKit (127.0.0.1:43118) не запущен — после 3 неудач больше не стучимся
+          // до перезагрузки страницы: связь с агентом теперь идёт через студию, а ошибки забивали консоль.
           fails += 1;
-          await wait(Math.min(60000, 5000 * 2 ** Math.min(fails - 1, 4)));
+          if (fails >= 3) return;
+          await wait(5000 * fails);
         }
       }
     }
