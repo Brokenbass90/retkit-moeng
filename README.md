@@ -1,166 +1,126 @@
-# RetKit × MoEngage
+# RetKit × MoEngage + UCC Export
 
-RetKit — userscript для работы с HTML-письмами внутри MoEngage.
+Репозиторий содержит **два Tampermonkey-расширения** для работы с email-письмами:
 
-MoEngage остаётся источником данных и сам отправляет кампании. RetKit просто даёт нормальное рабочее окно поверх его редактора: код, preview, локали, поиск/замена и несколько полезных действий, которые в родном интерфейсе делать долго или неудобно.
+1. **RetKit for MoEngage** (`dist/retkit-moengage.user.js`) — полноэкранное рабочее пространство поверх редактора MoEngage (код, превью, локали, RTL, поиск/замена, проверки, импорт из UCC).
+2. **RetKit UCC Export** (`dist/retkit-ucc-export.user.js`) — экспорт/QA писем из UCC (только чтение), перенос в MoEngage с заменой футера, инбокс-тесты через вход в свой Mailgun, а также **прямая связь расширений с AI-агентом** через Future Retention Studio.
 
-## Что умеет
+> Оба расширения рекомендуется ставить вместе: у `RetKit for MoEngage` стоит `@grant none`, поэтому кросс-доменные операции (прямой long-poll связи со студией для каналов `ucc` и `moengage`, работа с Mailgun) выполняет `RetKit UCC Export`.
+
+---
+
+## Что умеет RetKit for MoEngage
 
 ### HTML workspace
+- Полноэкранный HTML-редактор: форматирование, номера строк, Wrap, folding, `Copy HTML`.
+- Live preview рядом с кодом; клик по тексту/картинке/ссылке в превью переводит к нужному месту в HTML (`shared/click-to-source.js`).
+- **Вес письма** рядом с «HTML» (жёлтый с 90 КБ, красный с 102 КБ — лимит Gmail clip; предупреждение на `<style>` > 16 КБ).
+- HTML validator и **Doctor** (`● Doctor | Logs`) — read-only диагностика всех точек DOM MoEngage, на которые опирается RetKit.
+- Синхронизация обратно в нативный редактор MoEngage с проверкой, не откатил ли MoEngage HTML и не переключилась ли вкладка локали.
 
-- полноэкранный HTML-редактор;
-- форматирование кода, номера строк, Wrap и folding;
-- live preview рядом с кодом;
-- клик по тексту/картинке/ссылке в preview переводит к нужному месту в HTML;
-- `Copy HTML`;
-- быстрый HTML validator;
-- изменения синхронизируются обратно в нативный редактор MoEngage.
+### Локали, Subject и Sender
+- Работа с реальными вкладками локалей кампании (`Default`, `en_US`, `es_ES`, `ar_KW`, …), добавление через `+ Locale`, удаление не-default, `Backup ZIP`.
+- **Locale lint** (`src/shared/locale-lint.js`, тот же модуль, что в Retention Studio): проверка всех локалей относительно EN (язык/алфавит, непереведённый текст, пропуски, `{{variables}}`, `${{ ns.block_NN }}$`, черновой мусор, кодировка) с цветными точками на вкладках и скрытием ложных срабатываний.
+- **RTL Fix** (`src/shared/rtl-core.js`, синхронизируется из `retantion-future/email-base/tools/rtl.js`) с откатом последней правки.
+- **Subject, Preheader и Sender**: пресеты, выбор Email Connector, From, имени отправителя и применение по выбранным локалям.
+- **↶ Original** — тихое сохранение первой версии письма до первой правки (IndexedDB, до 14 дней / 40 МБ, без засорения `localStorage` MoEngage).
+- **Find / Replace Across locales** — поиск и пакетная замена по выбранным локалям с проверкой записи и локальным undo.
+- **Send test** — безопасный handoff к родному блоку **Test Campaign** MoEngage.
 
-RetKit старается не считать синхронизацию успешной вслепую: после записи он проверяет, не откатил ли MoEngage HTML обратно.
+### Импорт из UCC (`src/moengage/ucc-import.js`)
+- Чтение письма напрямую из UCC (HTML + Subject всех локалей + отправитель), перенос в MoEngage.
+- Умеет сам открывать RetKit, создавать недостающие локали через `+ Locale`, подставлять футер MoEngage (блок `address`, `data-msys-managepref`, скрытый `data-msys-unsubscribe`), показывать причины ошибок по каждой локали и повторять только неудавшиеся.
+- Защита от зависания: лимиты времени на переключение и запись локали, автосброс зависшего переноса, кнопка остановки.
 
-### Локали
+---
 
-Верхняя строка локалей работает с реальными локалями текущей кампании.
+## Что умеет RetKit UCC Export
 
-- переключение локали прямо из RetKit;
-- `+ Locale` читает нативный список MoEngage и добавляет только доступные локали;
-- не-default локаль можно удалить через нативный MoEngage flow;
-- `Backup ZIP` сохраняет HTML локалей перед рискованной массовой правкой;
-- `RTL Fix` помогает с арабской/RTL-версией и умеет откатить последнюю правку.
+- **Экспорт (только чтение)** из `ucc.iqoption.com` и `ucc.int.iqoption.com`: ZIP письма, JSON для переноса в MoEngage.
+- **QA плейсхолдеров** (`src/ucc/placeholder-qa.js`): проверка синтаксиса, регистра, опечаток, секций, контракта, пустых локалей и Subject, симуляция подстановки с тестовыми и пустыми значениями.
+- **Инбокс-тесты** (`src/ucc/inbox-window.js`, `src/ucc/mailgun-driver.js`): тот же UI, что в Retention Studio, запуск рендеров через вход в свой Mailgun.
+- **Прямая связь с AI-агентом** (`src/ucc/direct-link.js`): один раз запоминает личную ссылку `/mcp/<ключ>` при открытии студии (или окна связи), после чего активная («ведущая») вкладка UCC и MoEngage сама опрашивает `POST <студия>/mcp/<ключ>/relay/poll` и отвечает в `/relay/result`.
 
-RetKit не хранит отдельную «копию мира»: если локаль не существует в MoEngage, он не должен изображать, что она существует.
+---
 
-### ↶ Original — страховка на первую версию
+## AI-подключение
 
-Перед самой первой правкой письма RetKit тихо запоминает, каким оно было (отдельно для каждой локали). В тулбаре появляется **↶ Original**: можно посмотреть, когда сохранено, скопировать исходный HTML или вернуть его одной кнопкой. Возврат — обычная правка: `Cmd/Ctrl+Z` в редакторе отменяет и его.
+1. **Основной путь (через Future Retention Studio, без локального bridge):**
+   - Подключите Claude / Codex к студии по личной ссылке `/mcp/<ключ>` (см. `retantion-future/mcp/README.md`).
+   - В панели AI внутри RetKit отображается статус, кнопка копирования инструкции для агента и лента действий в текущей вкладке.
+   - Агент работает через MCP-инструменты `moengage_*` и `ucc_*` (сохранение кампании в MoEngage всегда остаётся за человеком).
+2. **Альтернативный путь (локальный AI bridge, опционально):**
+   - `bridge/` слушает только `127.0.0.1:43118` (Claude Code / Codex на вашем компьютере + скриншоты превью через headless Chrome + локальный mailbox `claude` / `ucc` / `mo`).
+   - Запуск: `cd bridge && npm install && npm start`. Автозапуск (LaunchAgent) не используется.
 
-Хранится только в этом браузере (IndexedDB, не в localStorage MoEngage). Неиспользуемые оригиналы удаляются сами через 14 дней, общий объём ограничен 40 МБ; ненужный можно удалить кнопкой **Forget**.
-
-### Find / Replace
-
-Обычный `Cmd+F` / `Ctrl+F` работает в текущем HTML.
-
-Для массовой правки есть **Across locales**:
-
-1. RetKit проходит по созданным локалям и считает точные совпадения.
-2. Можно оставить только нужные языки.
-3. Замена выполняется по локалям по очереди.
-4. После каждой записи RetKit проверяет, что MoEngage сохранил результат.
-5. Для последней массовой замены доступен локальный undo.
-
-Это удобно, например, чтобы одним проходом заменить URL, `src`, кусок текста или общий фрагмент HTML во всех переводах.
-
-### Subject и тестовые письма
-
-Subject в RetKit связан с нативным Subject MoEngage.
-
-`Send test` сейчас работает как безопасный handoff: RetKit временно скрывается, прокручивает страницу к родному **Test Campaign** MoEngage и оставляет сверху кнопку **Return to RetKit**. Сам тест отправляется вручную в MoEngage. Так меньше магии и меньше риска сломаться после очередного обновления их UI.
-
-### AI — опционально
-
-В RetKit есть локальная интеграция с установленными **Codex** и **Claude Code**.
-
-Модель работает твоей подпиской (Claude Code или Codex на этом компьютере) и видит:
-
-- **код** текущего письма, subject, выделенный фрагмент, ошибки валидатора;
-- **все локали** кампании: список, HTML любой локали, переключение;
-- **письмо глазами** — `get_preview_screenshot` рендерит текущее превью в PNG через твой же Chrome (desktop или mobile) и отдаёт картинку модели. Скрипты из письма при этом не выполняются.
-
-Изменения HTML/subject модель только **предлагает**: diff показывается в RetKit и применяется после твоего подтверждения.
-
-Сам editor от AI не зависит. Если локальный bridge не запущен, обычная работа RetKit продолжает работать.
-
-Чтобы запустить bridge:
-
-```bash
-cd bridge
-npm install
-npm start
-```
-
-**Автозапуск bridge не используется:** на управляемых рабочих компьютерах средства защиты считают новые элементы автозапуска (LaunchAgent) признаком закрепления вредоносной программы. Если ставили раньше — удалите: `npm run bridge:uninstall`.
-
-Bridge слушает только `127.0.0.1:43118`. Для скриншотов нужен установленный Google Chrome (или Chromium/Edge/Brave); если он стоит не в стандартном месте — `RETKIT_CHROME=/путь/к/chrome npm start`.
+---
 
 ## Установка
 
-Займёт пару минут. Нужен Chrome (или любой Chromium-браузер) и Tampermonkey.
+1. Установите **Tampermonkey** в Chrome / Chromium.
+2. Включите **Allow User Scripts** (или Developer Mode) в `chrome://extensions` → Tampermonkey.
+3. Установите оба скрипта (или через кнопки установки/обновления в окне инбокс-тестов Retention Studio):
+   - **RetKit for MoEngage:**
+     `https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js`
+   - **RetKit UCC Export:**
+     `https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-ucc-export.user.js`
+4. Перезагрузите вкладки MoEngage / UCC / Retention Studio.
 
-1. Поставь расширение **Tampermonkey** из Chrome Web Store.
-2. Открой `chrome://extensions` → Tampermonkey → **Подробнее** и включи **Allow User Scripts** (в новых версиях Chrome без этого userscript не запускается). Если такого переключателя нет — включи **Режим разработчика** в правом верхнем углу той же страницы.
-3. Открой в браузере ссылку:
+Обновления подтягиваются автоматически по `@updateURL` из `main`.
 
-   ```text
-   https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
-   ```
-
-   Tampermonkey сам покажет страницу установки → **Install** (или **Update**, если RetKit уже стоит).
-4. Перезагрузи вкладку MoEngage и открой HTML-редактор письма — справа внизу появится синяя кнопка **RK**.
-
-**Обновления** приходят сами: Tampermonkey периодически проверяет `main`. Проверить вручную: иконка Tampermonkey → Utilities → **Check for userscript updates**.
-
-**Тестовая версия из ветки:** та же ссылка, только вместо `main` — имя ветки, например `.../retkit-moeng/polish/v0.7/dist/retkit-moengage.user.js`.
-
-**Что RetKit делает с данными:** HTML писем никуда не отправляется. Резервные «оригиналы» и настройки хранятся только в твоём браузере. AI-панель работает только если ты сам запустил локальный bridge, и тогда общается только с твоим собственным Claude Code / Codex.
-
-## Если что-то сломалось
-
-RetKit работает поверх внутреннего DOM MoEngage, поэтому крупное обновление их интерфейса может сломать конкретный bridge: локали, Subject, Test Campaign и т.п.
-
-В таком случае полезнее всего прислать:
-
-- что именно нажималось;
-- скрин нативного блока MoEngage;
-- экспорт из `Logs`, если RetKit его предлагает;
-- ошибку из Console, если она есть.
-
-Содержимое HTML в diagnostics по умолчанию не добавляется.
+---
 
 ## Разработка
 
 Нужен Node.js 20+.
 
 ```bash
-npm run check      # сборка + все тесты + тесты AI bridge
-npm test           # только тесты (перед этим npm run build)
-npm test -- locale # только тест-файлы, в имени которых есть "locale"
+npm run check         # сборка + тесты расширений + тесты bridge
+npm run build         # собрать оба dist/*.user.js и shared/click-to-source.js
+npm test              # тесты расширений (перед этим npm run build)
+npm test -- locale    # только тесты с "locale" в имени
+npm run bridge:test   # тесты локального bridge
 ```
 
 ### Структура
 
 ```text
 src/
-  core/retkit-moengage-core.user.js   редактор, preview, синхронизация с Froala/CodeMirror, find/replace, validator
-  moengage/native-bridge.user.js      мост к родному UI MoEngage: локали, Subject, RTL, Test Campaign, Backup ZIP
-  ai/                                  панель AI и клиент локального bridge
-  diagnostics/incident-recorder.js     журнал инцидентов (Logs)
-bridge/                                локальный AI bridge (Node, 127.0.0.1:43118)
-scripts/                               build, test-runner, set-version, package
-tests/                                 регрессионные тесты + fixtures/
-dist/retkit-moengage.user.js           собранный userscript — единственный файл для Tampermonkey
-shared/click-to-source.js              общий матчер «клик в превью → код» для Retention Future (генерируется)
+  core/retkit-moengage-core.user.js   редактор, preview, sync, find/replace, validator
+  moengage/native-bridge.user.js      мост к DOM MoEngage: локали, Subject, Sender, Doctor, Test handoff
+  moengage/ucc-import.js              перенос писем из UCC в MoEngage
+  ucc/retkit-ucc-export.user.js       userscript UCC Export + direct-link для UCC и MoEngage
+  ucc/direct-link.js                  прямой long-poll связи с Retention Studio (/mcp/<ключ>/relay/*)
+  ucc/placeholder-qa.js               QA плейсхолдеров UCC
+  ucc/inbox-window.js                 окно инбокс-тестов (общий модуль с public/inbox-test.js студии)
+  ucc/mailgun-driver.js               инбокс-тесты через вход в свой Mailgun
+  shared/                             общие модули (locale-lint, replace-across, rtl-core)
+  ai/                                 панель AI, agent-relay и клиент локального bridge
+  backup/original-snapshots.js        хранение оригиналов в IndexedDB
+  diagnostics/                        журнал инцидентов (Logs)
+bridge/                               опциональный локальный AI bridge (127.0.0.1:43118)
+scripts/                              build, test runner, export/sync скрипты, set-version
+tests/                                регрессионные тесты и fixtures/
+dist/                                 собранные userscript'ы (руками не править)
+shared/                               экспортированные копии для Retention Studio
+docs/skills/                          скиллы (в т.ч. ucc-to-moengage-migration)
+tools/                                вспомогательные утилиты (fake-moengage, recorder, footer map)
 ```
-
-`dist/` собирается из `src/` командой `npm run build`; руками его не правим.
 
 ### Релиз
 
 ```bash
-npm run version:set -- 0.7.1   # меняет версию во всех местах сразу
+npm run version:set -- <X.Y.Z>   # обновляет версию во всех файлах
 npm run check
-git commit -am "release: v0.7.1" && git push
+git commit -am "release: v<X.Y.Z>" && git push
 ```
 
-После push в `main` Tampermonkey подтянет новую версию по `@updateURL`. `test-version-consistency` не даст собрать релиз, если версия где-то разъехалась.
+## Куда развивать дальше
 
-## Что дальше
-
-Ближайшие полезные вещи, которые логично довести:
-
-- перенести в RetKit `Preview Text`, `Email Connector` и нужные Sender Details;
-- позже вернуть автоматическую отправку тестов, но только через устойчивый интеграционный слой, а не через хрупкую эмуляцию UI;
-- дальше заменять текстовые/геометрические DOM-поиски на стабильные `data-testid`, где MoEngage их даёт;
-- добавить небольшой smoke-test по сохранённому DOM fixture Test Campaign/locale dropdown, чтобы изменения MoEngage было проще ловить до ручного теста.
+- Вывести `ucc_import` / `ucc_status` из `agent-relay.js` в `RELAY_TOOLS` студии и в MCP-сервер (с подтверждением человека перед записью).
+- Добавить автоматическую проверку паритета общих модулей (`locale-lint`, `replace-across`, `click-to-source`, `rtl-core`, `inbox-window`) между `retkit-moengage` и `retantion-future`.
+- Заменять хрупкие текстовые/геометрические DOM-селекторы MoEngage на стабильные `data-testid` и расширять DOM-фикстуры для тестов `Test Campaign` и локалей.
+- Починить и вернуть в стабильный зелёный прогон `tests/test-ucc-bridge.mjs` (сейчас зависает после вывода `Перенесено 3 из 3`).
 
 ## License
 
