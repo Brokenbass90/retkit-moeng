@@ -284,8 +284,13 @@
         if (!m) { fmapHost.remove(); return; }
         fmapHost.innerHTML = `<b>Functionality map</b> · ${m.endpoints} requests · ${m.controls} controls · ${m.screens} screens`
           + '<div style="color:#8fa2b8;margin:3px 0 6px">Shapes only: no tokens, emails or email texts. Goes into the downloaded report.</div>'
-          + '<button class="rk-btn" data-fmap-snap>Snapshot screen</button> <button class="rk-btn" data-fmap-clear>Clear map</button>';
+          + '<button class="rk-btn" data-fmap-snap>Snapshot screen</button> <button class="rk-btn" data-fmap-clear>Clear map</button>'
+          + ' <button class="rk-btn" data-dom-fixture title="Обезличенный HTML страницы для автотестов (без текстов писем, ссылок и картинок)">Слепок для тестов</button>';
         fmapHost.querySelector('[data-fmap-snap]')?.addEventListener('click', () => { root.__RetKitFunctionMap?.snapshotNow?.(); renderFmap(); });
+        fmapHost.querySelector('[data-dom-fixture]')?.addEventListener('click', (e) => {
+          let size = 0; try { size = root.__RetKitDomFixture?.download?.('moengage-fixture') || 0; } catch {}
+          e.currentTarget.textContent = size ? `Скачано ✓ (${Math.round(size / 1024)} КБ)` : 'Не вышло';
+        });
         fmapHost.querySelector('[data-fmap-clear]')?.addEventListener('click', () => { root.__RetKitFunctionMap?.clear?.(); renderFmap(); });
       };
       renderFmap();

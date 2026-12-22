@@ -151,7 +151,11 @@
         say(`Создаю локали в MoEngage: ${need.join(', ')}…`);
         let added = null;
         try {
-          added = await Promise.race([a.addLocales(need, { skipUnavailable: true, autoConfirm: true }), wait(180 * 1000).then(() => ({ ok: false, reason: 'MoEngage не добавил локали за 3 мин' }))]);
+          let guard;
+          added = await Promise.race([
+            a.addLocales(need, { skipUnavailable: true, autoConfirm: true }),
+            new Promise((resolve) => { guard = (root.setTimeout || setTimeout)(() => resolve({ ok: false, reason: 'MoEngage не добавил локали за 3 мин' }), 180 * 1000); }),
+          ]).finally(() => (root.clearTimeout || clearTimeout)(guard));
         } catch (error) { added = { ok: false, reason: error?.message || String(error) }; }
         if (added?.added?.length) say(`Созданы: ${added.added.join(', ')}`, 'ok');
         if (added?.pending) say(`MoEngage не добавил: ${added.missing.join(', ')} — нажмите «+ Locale» → Add сами, потом «Перелить ещё раз»`, 'warn');

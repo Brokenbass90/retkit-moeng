@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.11
+// @version      0.13.12
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -296,8 +296,13 @@
         if (!m) { fmapHost.remove(); return; }
         fmapHost.innerHTML = `<b>Functionality map</b> · ${m.endpoints} requests · ${m.controls} controls · ${m.screens} screens`
           + '<div style="color:#8fa2b8;margin:3px 0 6px">Shapes only: no tokens, emails or email texts. Goes into the downloaded report.</div>'
-          + '<button class="rk-btn" data-fmap-snap>Snapshot screen</button> <button class="rk-btn" data-fmap-clear>Clear map</button>';
+          + '<button class="rk-btn" data-fmap-snap>Snapshot screen</button> <button class="rk-btn" data-fmap-clear>Clear map</button>'
+          + ' <button class="rk-btn" data-dom-fixture title="Обезличенный HTML страницы для автотестов (без текстов писем, ссылок и картинок)">Слепок для тестов</button>';
         fmapHost.querySelector('[data-fmap-snap]')?.addEventListener('click', () => { root.__RetKitFunctionMap?.snapshotNow?.(); renderFmap(); });
+        fmapHost.querySelector('[data-dom-fixture]')?.addEventListener('click', (e) => {
+          let size = 0; try { size = root.__RetKitDomFixture?.download?.('moengage-fixture') || 0; } catch {}
+          e.currentTarget.textContent = size ? `Скачано ✓ (${Math.round(size / 1024)} КБ)` : 'Не вышло';
+        });
         fmapHost.querySelector('[data-fmap-clear]')?.addEventListener('click', () => { root.__RetKitFunctionMap?.clear?.(); renderFmap(); });
       };
       renderFmap();
@@ -777,6 +782,78 @@
   };
   if (map && /moengage\.com$/i.test(String(root.location?.hostname || ''))) install(map, root);
 })(typeof globalThis !== 'undefined' ? globalThis : this);
+
+/**
+ * src/diagnostics/dom-fixture.js — обезличенный слепок DOM страницы MoEngage для автотестов.
+ *
+ * Кнопка Diagnostics → «Слепок для тестов» скачивает HTML, в котором сохранена только
+ * разметка: теги, классы, id, role, aria-*, data-testid и короткие подписи (вкладки локалей,
+ * кнопки). Всё остальное вычищено: тексты длиннее 40 символов, ссылки, картинки, значения полей,
+ * содержимое редактора и превью письма, скрипты и стили. Такой слепок можно класть в
+ * tests/fixtures/moengage/ — на нём тесты проверяют поиск вкладок и окна «+ Locale».
+ */
+(function retkitDomFixture(root) {
+  const KEEP_ATTR = /^(id|class|role|type|name|disabled|checked|tabindex|for|aria-[\w-]+|data-testid|data-test|data-selected|data-active|data-state|placeholder)$/i;
+  const SECRET = /eyJ[\w-]{10,}|Bearer\s+\S+|[\w.+-]+@[\w-]+\.[\w.]+/g;
+  const MAX_TEXT = 40;
+
+  function clean(text) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return '';
+    if (t.length > MAX_TEXT) return `<text len=${t.length}>`;
+    return t.replace(SECRET, '<hidden>');
+  }
+
+  function sanitize(source) {
+    const clone = source.cloneNode(true);
+    clone.querySelectorAll('script,style,link,noscript,iframe,img,video,canvas,svg,object,embed').forEach((el) => {
+      if (el.matches('svg')) el.replaceChildren(); else el.remove();
+    });
+    // Редактор и превью письма — только метка, без HTML письма.
+    clone.querySelectorAll('textarea,.CodeMirror,.cm-editor,.fr-element,[contenteditable="true"]').forEach((el) => {
+      el.replaceChildren(el.ownerDocument.createTextNode('<EDITOR_CONTENT>'));
+    });
+    const walker = clone.ownerDocument.createTreeWalker(clone, 1 | 4);
+    const texts = [];
+    for (let n = walker.currentNode; n; n = walker.nextNode()) {
+      if (n.nodeType === 3) { texts.push(n); continue; }
+      for (const attr of [...(n.attributes || [])]) {
+        if (!KEEP_ATTR.test(attr.name)) { n.removeAttribute(attr.name); continue; }
+        const v = attr.value.replace(SECRET, '<hidden>');
+        if (/^(placeholder|aria-label|aria-description)$/i.test(attr.name)) n.setAttribute(attr.name, clean(v));
+        else if (v !== attr.value) n.setAttribute(attr.name, v);
+      }
+      if (/^input$/i.test(n.tagName) && !/^(checkbox|radio)$/i.test(n.getAttribute('type') || '')) n.removeAttribute('value');
+    }
+    for (const t of texts) {
+      if (t.nodeValue === '<EDITOR_CONTENT>') continue;
+      const v = clean(t.nodeValue);
+      if (v) t.nodeValue = v; else t.remove();
+    }
+    return clone;
+  }
+
+  /** Обезличенный HTML документа (или узла) — строка. */
+  function capture(source = root.document?.body) {
+    if (!source) return '';
+    const cleanBody = sanitize(source);
+    const page = String(root.location?.pathname || '').replace(/[0-9a-f]{24}/gi, ':id').replace(/\d{3,}/g, ':n');
+    return `<!-- RetKit DOM fixture · ${page} · ${new Date().toISOString().slice(0, 10)} · обезличено: тексты >${MAX_TEXT} симв., ссылки, картинки, редактор -->\n<!DOCTYPE html>\n<html><body>${cleanBody.innerHTML}</body></html>\n`;
+  }
+
+  function download(name = 'moengage-fixture') {
+    const html = capture();
+    const blob = new root.Blob([html], { type: 'text/html' });
+    const a = root.document.createElement('a');
+    a.href = root.URL.createObjectURL(blob);
+    a.download = `${name}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.html`;
+    a.click();
+    setTimeout(() => root.URL.revokeObjectURL(a.href), 3000);
+    return html.length;
+  }
+
+  root.__RetKitDomFixture = { capture, sanitize, download, clean };
+})(typeof window !== 'undefined' ? window : globalThis);
 
 (function (root) {
   'use strict';
@@ -1763,7 +1840,7 @@
 
   root.__RetKitMoEngageCore = core;
   // Установленная версия — для подсказки «вышла новая версия» (её показывает RetKit UCC Export).
-  root.__RetKitMoEngageVersion = '0.13.11';
+  root.__RetKitMoEngageVersion = '0.13.12';
 
   if (typeof document === 'undefined' || !root.location || !isAllowedHost(root.location.hostname)) {
     return;
@@ -3328,7 +3405,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.11</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.12</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3353,7 +3430,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.13.11',
+        version: '0.13.12',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -4934,7 +5011,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.13.11 loaded');
+    console.log('[RetKit] MoEngage workspace v0.13.12 loaded');
   }
 
   boot();
@@ -7444,7 +7521,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.11',
+          clientVersion: '0.13.12',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -7974,7 +8051,11 @@ module.exports = { isRtlLocale, applyRtl };
         say(`Создаю локали в MoEngage: ${need.join(', ')}…`);
         let added = null;
         try {
-          added = await Promise.race([a.addLocales(need, { skipUnavailable: true, autoConfirm: true }), wait(180 * 1000).then(() => ({ ok: false, reason: 'MoEngage не добавил локали за 3 мин' }))]);
+          let guard;
+          added = await Promise.race([
+            a.addLocales(need, { skipUnavailable: true, autoConfirm: true }),
+            new Promise((resolve) => { guard = (root.setTimeout || setTimeout)(() => resolve({ ok: false, reason: 'MoEngage не добавил локали за 3 мин' }), 180 * 1000); }),
+          ]).finally(() => (root.clearTimeout || clearTimeout)(guard));
         } catch (error) { added = { ok: false, reason: error?.message || String(error) }; }
         if (added?.added?.length) say(`Созданы: ${added.added.join(', ')}`, 'ok');
         if (added?.pending) say(`MoEngage не добавил: ${added.missing.join(', ')} — нажмите «+ Locale» → Add сами, потом «Перелить ещё раз»`, 'warn');
@@ -11020,7 +11101,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.11');
+    setTextContentIfChanged(version, 'v0.13.12');
     return true;
   }
 
@@ -14855,7 +14936,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.11' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.12' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -14881,7 +14962,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.11 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.12 loaded');
   }
 
   bootBridge();

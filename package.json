@@ -1,6 +1,6 @@
 {
   "name": "retkit-moengage",
-  "version": "0.13.11",
+  "version": "0.13.12",
   "private": false,
   "description": "RetKit userscript for faster HTML email work inside MoEngage.",
   "license": "MIT",
@@ -18,5 +18,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.15"
   }
 }
