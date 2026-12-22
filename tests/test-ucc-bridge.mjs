@@ -36,9 +36,20 @@ function fakeDom() {
 function tab(host, pathname, extra = {}) {
   const dom = fakeDom();
   const timers = [];
+  const fastTimeout = (fn, ms = 0, ...args) => {
+    const delay = Number(ms) || 0;
+    // Long safety guards (e.g. 90s/180s Promise.race timeouts) keep their real duration
+    // so they never fire early, while .unref() stops orphaned guards from blocking exit.
+    if (delay >= 10000) {
+      const t = setTimeout(fn, delay, ...args);
+      t.unref?.();
+      return t;
+    }
+    return setTimeout(fn, 0, ...args);
+  };
   const sandbox = {
     location: { host, pathname }, ...dom, ...gmFor(host),
-    setInterval: (f) => { timers.push(f); return timers.length; }, setTimeout, clearTimeout, console, Promise, JSON, Date, Math,
+    setInterval: (f) => { timers.push(f); return timers.length; }, setTimeout: fastTimeout, clearTimeout, console, Promise, JSON, Date, Math,
     TextEncoder, Blob, URL, Uint8Array, Uint32Array, DataView, ArrayBuffer, alert: () => {},
     CustomEvent: class { constructor(t) { this.type = t; } }, dispatchEvent() {}, addEventListener() {},
     ...extra,
