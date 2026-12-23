@@ -125,7 +125,7 @@
       const box = doc.createElement('div');
       box.id = APPROVE_ID;
       box.setAttribute('role', 'dialog');
-      box.style.cssText = 'position:fixed;right:24px;bottom:90px;z-index:2147483646;width:min(420px,92vw);background:#0f1724;color:#e6edf6;border:1px solid #3b5ea8;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:16px 18px;font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif';
+      box.style.cssText = 'position:fixed;left:24px;bottom:90px;z-index:2147483646;width:min(420px,92vw);background:#0f1724;color:#e6edf6;border:1px solid #3b5ea8;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:16px 18px;font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif';
       const h = doc.createElement('div'); h.style.cssText = 'font-weight:700;margin-bottom:6px'; h.textContent = '🤖 Агент просит разрешение';
       const t = doc.createElement('div'); t.style.cssText = 'font-weight:600;margin-bottom:6px;color:#fff'; t.textContent = String(title || 'Действие');
       const ul = doc.createElement('div'); ul.style.cssText = 'color:#a9b8cc;font-size:13px;margin-bottom:12px;white-space:pre-wrap;max-height:220px;overflow:auto';

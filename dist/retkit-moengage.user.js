@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.14
+// @version      0.13.15
+// @retkit-news  Кнопки RK и «Из UCC» переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage.
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -1840,7 +1841,7 @@
 
   root.__RetKitMoEngageCore = core;
   // Установленная версия — для подсказки «вышла новая версия» (её показывает RetKit UCC Export).
-  root.__RetKitMoEngageVersion = '0.13.14';
+  root.__RetKitMoEngageVersion = '0.13.15';
 
   if (typeof document === 'undefined' || !root.location || !isAllowedHost(root.location.hostname)) {
     return;
@@ -2163,7 +2164,7 @@
     style.id = IDS.style;
     style.textContent = `
       #${IDS.launcher} {
-        position: fixed; right: 18px; bottom: 80px; width: 48px; height: 48px;
+        position: fixed; left: 18px; bottom: 80px; width: 48px; height: 48px;
         border: 0; border-radius: 14px; z-index: 2147483000; cursor: pointer;
         background: linear-gradient(145deg,#5682ff,#315be9); color:#fff; font:700 14px/1 Arial,sans-serif;
         box-shadow:0 10px 28px rgba(32,70,190,.35); transition:.16s ease;
@@ -3405,7 +3406,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.14</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.15</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3430,7 +3431,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.13.14',
+        version: '0.13.15',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -5011,7 +5012,7 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.13.14 loaded');
+    console.log('[RetKit] MoEngage workspace v0.13.15 loaded');
   }
 
   boot();
@@ -7521,7 +7522,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.14',
+          clientVersion: '0.13.15',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -7724,7 +7725,7 @@ module.exports = { isRtlLocale, applyRtl };
       const box = doc.createElement('div');
       box.id = APPROVE_ID;
       box.setAttribute('role', 'dialog');
-      box.style.cssText = 'position:fixed;right:24px;bottom:90px;z-index:2147483646;width:min(420px,92vw);background:#0f1724;color:#e6edf6;border:1px solid #3b5ea8;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:16px 18px;font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif';
+      box.style.cssText = 'position:fixed;left:24px;bottom:90px;z-index:2147483646;width:min(420px,92vw);background:#0f1724;color:#e6edf6;border:1px solid #3b5ea8;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:16px 18px;font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif';
       const h = doc.createElement('div'); h.style.cssText = 'font-weight:700;margin-bottom:6px'; h.textContent = '🤖 Агент просит разрешение';
       const t = doc.createElement('div'); t.style.cssText = 'font-weight:600;margin-bottom:6px;color:#fff'; t.textContent = String(title || 'Действие');
       const ul = doc.createElement('div'); ul.style.cssText = 'color:#a9b8cc;font-size:13px;margin-bottom:12px;white-space:pre-wrap;max-height:220px;overflow:auto';
@@ -8278,10 +8279,10 @@ module.exports = { isRtlLocale, applyRtl };
     const s = root.document.createElement('style');
     s.id = STYLE_ID;
     s.textContent = `
-      #${FAB_ID}{position:fixed;right:18px;bottom:18px;z-index:2147483646;height:42px;padding:0 16px 0 12px;border-radius:21px;border:1px solid #2a3647;
+      #${FAB_ID}{position:fixed;left:18px;bottom:18px;z-index:2147483646;height:42px;padding:0 16px 0 12px;border-radius:21px;border:1px solid #2a3647;
         background:#0f1722;color:#e6edf7;font:600 13px/1 Inter,ui-sans-serif,-apple-system,sans-serif;display:flex;align-items:center;gap:8px;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35)}
       #${FAB_ID}.ready{background:#15803d;border-color:#16a34a;color:#fff}
-      #${POP_ID}{position:fixed;right:18px;bottom:70px;z-index:2147483646;width:380px;max-height:70vh;overflow:auto;background:#0f1722;color:#e6edf7;
+      #${POP_ID}{position:fixed;left:18px;bottom:70px;z-index:2147483646;width:380px;max-height:70vh;overflow:auto;background:#0f1722;color:#e6edf7;
         border:1px solid #2a3647;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);font:12px/1.45 Inter,ui-sans-serif,-apple-system,sans-serif}
       #${POP_ID} .u-h{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 8px;font-weight:600;font-size:13px}
       #${POP_ID} .u-x{background:none;border:0;color:#8a98ad;font-size:16px;cursor:pointer;line-height:1}
@@ -11223,7 +11224,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.14');
+    setTextContentIfChanged(version, 'v0.13.15');
     return true;
   }
 
@@ -15058,7 +15059,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.14' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.15' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -15084,7 +15085,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.14 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.15 loaded');
   }
 
   bootBridge();

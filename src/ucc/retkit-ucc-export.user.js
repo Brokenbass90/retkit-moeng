@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.4
+// @version      0.28.5
+// @retkit-news  Кнопки RetKit переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage и UCC.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -323,7 +324,7 @@
     };
   }
 
-  const VERSION = '0.28.4';
+  const VERSION = '0.28.5';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -476,7 +477,7 @@
       let toHost = source.toHost;
       const srcKind = source.kind || 'email';
       const C = { bg: '#0f1520', card: '#161e2c', line: '#263246', mute: '#8b97ab', text: '#e8eef8', blue: '#3b6cf6', green: '#16a34a' };
-      const box = el2('div', `position:fixed;right:20px;bottom:64px;z-index:99999;width:460px;max-height:80vh;display:flex;flex-direction:column;background:${C.bg};color:${C.text};border:1px solid ${C.line};border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.5);font:13px/1.45 system-ui,-apple-system,sans-serif;overflow:hidden`);
+      const box = el2('div', `position:fixed;left:20px;bottom:64px;z-index:99999;width:460px;max-height:80vh;display:flex;flex-direction:column;background:${C.bg};color:${C.text};border:1px solid ${C.line};border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.5);font:13px/1.45 system-ui,-apple-system,sans-serif;overflow:hidden`);
       box.id = MENU_ID;
       // Шапка
       const head = el2('div', `display:flex;align-items:flex-start;gap:10px;padding:14px 16px 12px;border-bottom:1px solid ${C.line}`);
@@ -675,7 +676,7 @@
     const normMo = (x) => { const v = String(x || '').trim().toLowerCase().replace('-', '_'); return v === 'default' ? 'en' : v; };
     function openMoTransfer(source) {
       document.getElementById(MENU_ID)?.remove();
-      const box = el2('div', 'position:fixed;right:20px;bottom:64px;z-index:99999;width:440px;max-height:78vh;overflow:auto;background:#0f1722;color:#e6edf7;border:1px solid #2a3647;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.45);font:12px/1.5 sans-serif;padding:14px 16px');
+      const box = el2('div', 'position:fixed;left:20px;bottom:64px;z-index:99999;width:440px;max-height:78vh;overflow:auto;background:#0f1722;color:#e6edf7;border:1px solid #2a3647;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.45);font:12px/1.5 sans-serif;padding:14px 16px');
       box.id = MENU_ID;
       const head = el2('div', 'display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:14px', `Перенос ${source.label} → MoEngage`);
       const x = el2('button', 'background:none;border:0;color:#8a98ad;font-size:16px;cursor:pointer', '×'); x.onclick = () => box.remove(); head.append(x);
@@ -1015,7 +1016,7 @@
       if (g && g.isConnected !== false && sig === guideSig) return;
       guideSig = sig;
       if (!g) { g = el2('div', ''); g.id = GUIDE_ID; document.body.appendChild(g); }
-      g.style.cssText = 'position:fixed;right:20px;bottom:64px;z-index:99998;width:400px;background:#0f1722;color:#e6edf7;border:2px solid #f59e0b;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.45);font:12px/1.5 sans-serif;padding:12px 14px';
+      g.style.cssText = 'position:fixed;left:20px;bottom:64px;z-index:99998;width:400px;background:#0f1722;color:#e6edf7;border:2px solid #f59e0b;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.45);font:12px/1.5 sans-serif;padding:12px 14px';
       g.textContent = '';
       const targetCodes = localeTabs().map((t) => t.code);
       const todo = job.locales.filter((l) => targetCodes.length === 0 || targetCodes.includes(l.code));
@@ -1091,7 +1092,7 @@
 
     function openMenu() {
       document.getElementById(MENU_ID)?.remove();
-      const menu = el2('div', 'position:fixed;right:20px;bottom:64px;z-index:99999;width:380px;max-height:70vh;overflow:auto;background:#0f1722;color:#e6edf7;border:1px solid #2a3647;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.45);font:12px/1.45 sans-serif;padding:12px 14px');
+      const menu = el2('div', 'position:fixed;left:20px;bottom:64px;z-index:99999;width:380px;max-height:70vh;overflow:auto;background:#0f1722;color:#e6edf7;border:1px solid #2a3647;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.45);font:12px/1.45 sans-serif;padding:12px 14px');
       menu.id = MENU_ID;
       const head = el2('div', 'display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:13px', `RetKit · UCC ${envName(location.host)}`);
       const x = el2('button', 'background:none;border:0;color:#8a98ad;font-size:16px;cursor:pointer', '×'); x.onclick = () => menu.remove(); head.append(x);
@@ -1475,7 +1476,7 @@
       let pill = document.getElementById(PILL_ID);
       if (!id) { pill?.remove(); document.getElementById(MENU_ID)?.remove(); return; }
       if (!pill) {
-        pill = el2('button', 'position:fixed;right:20px;bottom:20px;z-index:99999;padding:10px 16px;border-radius:999px;border:0;font:600 13px/1 sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;align-items:center;gap:7px;cursor:pointer;max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis');
+        pill = el2('button', 'position:fixed;left:20px;bottom:20px;z-index:99999;padding:10px 16px;border-radius:999px;border:0;font:600 13px/1 sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;align-items:center;gap:7px;cursor:pointer;max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis');
         pill.id = PILL_ID; pill.type = 'button';
         pill.onclick = () => (document.getElementById(MENU_ID) ? document.getElementById(MENU_ID).remove() : openMenu());
         document.body.appendChild(pill);
@@ -1547,7 +1548,7 @@
         const info = api.info?.() || { locales: [] };
         const n = (info.locales || []).length;
         if (!b) {
-          b = el2('button', 'position:fixed;right:20px;bottom:20px;z-index:99999;padding:10px 16px;border-radius:999px;border:0;background:#3b5bfd;color:#fff;font:600 13px/1 sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer');
+          b = el2('button', 'position:fixed;left:20px;bottom:20px;z-index:99999;padding:10px 16px;border-radius:999px;border:0;background:#3b5bfd;color:#fff;font:600 13px/1 sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer');
           b.id = PILL_ID; b.type = 'button';
           b.title = 'RetKit: перенести локали этого письма в письмо UCC (INT или PROD)';
           b.onclick = () => {
@@ -1757,12 +1758,17 @@
     { file: 'retkit-moengage.user.js', name: 'RetKit for MoEngage', installed: () => W.__RetKitMoEngageVersion || gm.get('retkit.mo.installed', '') },
   ];
   const newer = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b).split('.').map(Number); for (let i = 0; i < 3; i += 1) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+  const news = {};
   function remoteVersion(file) {
     const xhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : (typeof GM !== 'undefined' && GM.xmlHttpRequest);
     if (!xhr) return Promise.resolve('');
     return new Promise((resolve) => xhr({
       method: 'GET', url: `${RAW}${file}?t=${now()}`, nocache: true, headers: { Range: 'bytes=0-1500' },
-      onload: (r) => resolve((String(r.responseText || '').match(/@version\s+(\d+\.\d+\.\d+)/) || [])[1] || ''),
+      onload: (r) => {
+        const head = String(r.responseText || '');
+        news[file] = ((head.match(/@retkit-news\s+(.+)/) || [])[1] || '').trim().slice(0, 240);
+        resolve((head.match(/@version\s+(\d+\.\d+\.\d+)/) || [])[1] || '');
+      },
       onerror: () => resolve(''), ontimeout: () => resolve(''), timeout: 15000,
     }));
   }
@@ -1785,7 +1791,7 @@
     if (!list.length || !document.body) return;
     const bar = document.createElement('div');
     bar.id = 'retkit-update-bar';
-    bar.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483000;max-width:360px;padding:10px 12px;border-radius:12px;background:#0f1722;color:#e6edf7;border:1px solid #3b82f6;box-shadow:0 12px 30px rgba(0,0,0,.4);font:12px/1.45 system-ui,sans-serif';
+    bar.style.cssText = 'position:fixed;left:16px;top:16px;z-index:2147483000;max-width:360px;padding:10px 12px;border-radius:12px;background:#0f1722;color:#e6edf7;border:1px solid #3b82f6;box-shadow:0 12px 30px rgba(0,0,0,.4);font:12px/1.45 system-ui,sans-serif';
     const title = document.createElement('div');
     title.style.cssText = 'font-weight:700;margin-bottom:6px';
     title.textContent = '⬆ Вышла новая версия RetKit';
@@ -1809,6 +1815,13 @@
       b.onclick = () => { W.open(`${RAW}${s.file}`, '_blank'); };
       row.append(t, b);
       bar.append(row);
+      // Что нового — строкой из заголовка новой версии (@retkit-news), чтобы человек знал, зачем обновлять.
+      if (news[s.file]) {
+        const n = document.createElement('div');
+        n.style.cssText = 'margin:2px 0 2px;color:#cbd5e1';
+        n.textContent = `Что нового: ${news[s.file]}`;
+        bar.append(n);
+      }
     }
     const note = document.createElement('div');
     note.style.cssText = 'margin-top:6px;color:#8b97ab';
@@ -1822,6 +1835,32 @@
     bar.append(note);
     document.body.appendChild(bar);
   }
+  // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
+  const WHATS_NEW = { '0.28.5': 'Кнопки RetKit переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage и UCC.' };
+  function showWhatsNew() {
+    try {
+      const seen = gm.get('retkit.news.seen', '');
+      if (seen === VERSION || !WHATS_NEW[VERSION] || !document.body) return;
+      gm.set('retkit.news.seen', VERSION);
+      const box = document.createElement('div');
+      box.id = 'retkit-whats-new';
+      box.style.cssText = 'position:fixed;left:16px;top:16px;z-index:2147483000;max-width:360px;padding:10px 12px;border-radius:12px;background:#0f1722;color:#e6edf7;border:1px solid #22c55e;box-shadow:0 12px 30px rgba(0,0,0,.4);font:12px/1.45 system-ui,sans-serif';
+      const head = document.createElement('div');
+      head.style.cssText = 'font-weight:700;margin-bottom:4px;display:flex;gap:8px;align-items:center';
+      head.textContent = `✓ RetKit обновлён до ${VERSION}`;
+      const x = document.createElement('button');
+      x.type = 'button'; x.textContent = '×';
+      x.style.cssText = 'margin-left:auto;background:none;border:0;color:#8b97ab;font:18px/1 system-ui,sans-serif;cursor:pointer;padding:0 2px';
+      x.onclick = () => box.remove();
+      head.append(x);
+      const body = document.createElement('div');
+      body.textContent = `Что нового: ${WHATS_NEW[VERSION]}`;
+      box.append(head, body);
+      document.body.appendChild(box);
+      setTimeout(() => box.remove(), 20000);
+    } catch {}
+  }
+  if (typeof sessionStorage !== 'undefined') setTimeout(showWhatsNew, 2500);
   try { W.__retkitUpdates = { checkUpdates, newer }; } catch {}
   if (typeof sessionStorage !== 'undefined') { setTimeout(checkUpdates, 8000); setInterval(checkUpdates, 30 * 60000); }
 
