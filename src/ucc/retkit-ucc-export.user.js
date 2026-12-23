@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.7
-// @retkit-news  Кнопки RetKit — куда удобно: ⚙ над ними выбирает угол или тянет их по экрану, × сворачивает в язычок «RK».
+// @version      0.28.8
+// @retkit-news  Кнопки RetKit спрятаны в язычок «RK» у правого края; ⚙ — угол экрана или перетащить, × — снова в язычок.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -325,7 +325,7 @@
     };
   }
 
-  const VERSION = '0.28.7';
+  const VERSION = '0.28.8';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1837,7 +1837,7 @@
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.28.7': 'Кнопки RetKit теперь можно поставить куда удобно: ⚙ над ними — клик выбирает угол экрана, потянуть — передвинуть; × сворачивает в язычок «RK» у края.' };
+  const WHATS_NEW = { '0.28.8': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');
@@ -1864,7 +1864,7 @@
   if (typeof sessionStorage !== 'undefined') setTimeout(showWhatsNew, 2500);
   try { W.__retkitUpdates = { checkUpdates, newer }; } catch {}
   // ⚙ и × над кнопкой RetKit (UCC и студия): где на экране и свернуть в язычок.
-  try { if ((IS_UCC || IS_STUDIO) && typeof RetKitDock !== 'undefined') RetKitDock.mount({ ids: ['retkit-ucc-pill'], windows: ['retkit-ucc-menu'], anchor: { left: 20, bottom: 60 } }); } catch {}
+  try { if ((IS_UCC || IS_STUDIO) && typeof RetKitDock !== 'undefined') RetKitDock.mount({ ids: ['retkit-ucc-pill'], windows: ['retkit-ucc-menu'] }); } catch {}
   if (typeof sessionStorage !== 'undefined') { setTimeout(checkUpdates, 8000); setInterval(checkUpdates, 30 * 60000); }
 
   // ─── Прямая связь с агентом (без окна связи) ──────────────────────────────
