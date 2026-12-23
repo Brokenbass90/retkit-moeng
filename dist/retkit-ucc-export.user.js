@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.5
-// @retkit-news  Кнопки RetKit переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage и UCC.
+// @version      0.28.6
+// @retkit-news  Кнопки RetKit — в левом нижнем углу; «×» над ними сворачивает их в язычок «RK» у края экрана.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -1007,6 +1007,93 @@ const RetKitDirect = (() => {
   }
 
   return { LINK, parse, save, start, isLocal };
+})();
+
+/* ── dock.js ── */
+/*
+ * dock.js — свернуть кнопки RetKit, чтобы не перекрывали страницу.
+ *
+ * На маленьких экранах кнопки RetKit в левом нижнем углу закрывают пункты меню
+ * MoEngage/UCC. Маленький «×» над кнопками прячет их все разом; вместо них у
+ * левого края остаётся узкий язычок «RK» — клик возвращает кнопки. Состояние
+ * запоминается для сайта (localStorage), окна RetKit при сворачивании закрываются.
+ *
+ *   RetKitDock.mount({ ids: ['…', …], anchor: { left: 10, bottom: 54 } })
+ * ids — плавающие элементы RetKit на этой странице. Пока ни одного нет на
+ * странице, ни «×», ни язычка тоже нет.
+ */
+var RetKitDock = (function () {
+  'use strict';
+  const KEY = 'retkit.dock.collapsed';
+  const CLS = 'rk-dock-off';
+  const X_ID = 'retkit-dock-x';
+  const TAB_ID = 'retkit-dock-tab';
+  const STYLE_ID = 'retkit-dock-style';
+  let opts = null;
+  let timer = 0;
+
+  const isOff = () => { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } };
+  const setOff = (v) => { try { v ? localStorage.setItem(KEY, '1') : localStorage.removeItem(KEY); } catch {} };
+
+  function style() {
+    if (document.getElementById(STYLE_ID)) return;
+    const s = document.createElement('style');
+    s.id = STYLE_ID;
+    s.textContent = `${opts.ids.map((id) => `html.${CLS} #${id}`).join(',')}{display:none!important}
+      #${X_ID}{position:fixed;z-index:2147483647;width:18px;height:18px;border-radius:50%;border:1px solid #334155;background:#0f1722;color:#a9b6c8;
+        font:700 11px/16px system-ui,sans-serif;text-align:center;cursor:pointer;padding:0;box-shadow:0 2px 6px rgba(0,0,0,.35);opacity:.85}
+      #${X_ID}:hover{opacity:1;color:#fff;border-color:#64748b}
+      #${TAB_ID}{position:fixed;left:0;bottom:24px;z-index:2147483647;width:20px;height:44px;border:0;border-radius:0 9px 9px 0;
+        background:#3b5bfd;color:#fff;font:700 10px/1 system-ui,sans-serif;cursor:pointer;padding:0;opacity:.75;writing-mode:vertical-rl;letter-spacing:1px;
+        box-shadow:0 2px 8px rgba(0,0,0,.3)}
+      #${TAB_ID}:hover{opacity:1;width:24px}
+      html:not(.${CLS}) #${TAB_ID}{display:none}
+      html.${CLS} #${X_ID}{display:none}`;
+    (document.head || document.documentElement).appendChild(s);
+  }
+
+  function apply() {
+    document.documentElement.classList.toggle(CLS, isOff());
+  }
+
+  function sync() {
+    if (!opts || !document.body) return;
+    const present = opts.ids.some((id) => document.getElementById(id));
+    let x = document.getElementById(X_ID);
+    let tab = document.getElementById(TAB_ID);
+    // Свёрнуто — язычок нужен, даже если кнопки скрыты (они на странице, просто display:none).
+    if (!present) { x?.remove(); tab?.remove(); return; }
+    style();
+    apply();
+    if (!x) {
+      x = document.createElement('button');
+      x.id = X_ID; x.type = 'button'; x.textContent = '×';
+      x.title = 'Свернуть кнопки RetKit (вернуть — язычок «RK» у левого края)';
+      x.style.left = `${opts.anchor.left}px`; x.style.bottom = `${opts.anchor.bottom}px`;
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setOff(true); apply();
+        try { opts.onCollapse?.(); } catch {}
+      });
+      document.body.appendChild(x);
+    }
+    if (!tab) {
+      tab = document.createElement('button');
+      tab.id = TAB_ID; tab.type = 'button'; tab.textContent = 'RK';
+      tab.title = 'Показать кнопки RetKit';
+      tab.addEventListener('click', (e) => { e.stopPropagation(); setOff(false); apply(); });
+      document.body.appendChild(tab);
+    }
+  }
+
+  function mount(options) {
+    opts = { ids: [], anchor: { left: 10, bottom: 54 }, ...options };
+    sync();
+    if (!timer) timer = setInterval(sync, 1500);
+    try { window.addEventListener('storage', (e) => { if (e.key === KEY) apply(); }); } catch {}
+  }
+
+  return { mount, sync, isOff, KEY };
 })();
 
 
@@ -2297,7 +2384,7 @@ const RetKitDirect = (() => {
     };
   }
 
-  const VERSION = '0.28.5';
+  const VERSION = '0.28.6';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -3809,7 +3896,7 @@ const RetKitDirect = (() => {
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.28.5': 'Кнопки RetKit переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage и UCC.' };
+  const WHATS_NEW = { '0.28.6': 'Кнопки RetKit — в левом нижнем углу; маленький «×» над ними сворачивает их в язычок «RK» у края экрана, клик по язычку возвращает.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');
@@ -3835,6 +3922,8 @@ const RetKitDirect = (() => {
   }
   if (typeof sessionStorage !== 'undefined') setTimeout(showWhatsNew, 2500);
   try { W.__retkitUpdates = { checkUpdates, newer }; } catch {}
+  // «×» над кнопкой RetKit (UCC и студия) — свернуть в язычок у левого края.
+  try { if ((IS_UCC || IS_STUDIO) && typeof RetKitDock !== 'undefined') RetKitDock.mount({ ids: ['retkit-ucc-pill', 'retkit-ucc-menu'], anchor: { left: 10, bottom: 46 } }); } catch {}
   if (typeof sessionStorage !== 'undefined') { setTimeout(checkUpdates, 8000); setInterval(checkUpdates, 30 * 60000); }
 
   // ─── Прямая связь с агентом (без окна связи) ──────────────────────────────

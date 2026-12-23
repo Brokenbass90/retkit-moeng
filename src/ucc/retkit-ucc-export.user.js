@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.5
-// @retkit-news  Кнопки RetKit переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage и UCC.
+// @version      0.28.6
+// @retkit-news  Кнопки RetKit — в левом нижнем углу; «×» над ними сворачивает их в язычок «RK» у края экрана.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -37,6 +37,7 @@
 /* @include mailgun-driver.js — инбокс-тесты через вход в свой Mailgun (сборка вставляет src/ucc/mailgun-driver.js) */
 
 /* @include direct-link.js — прямая связь агента с RetKit в UCC и MoEngage без окна связи */
+/* @include dock.js — «×» свернуть кнопки RetKit в язычок у левого края */
 
 /* @include placeholder-qa.js — проверка плейсхолдеров (сборка вставляет сюда src/ucc/placeholder-qa.js) */
 
@@ -324,7 +325,7 @@
     };
   }
 
-  const VERSION = '0.28.5';
+  const VERSION = '0.28.6';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1836,7 +1837,7 @@
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.28.5': 'Кнопки RetKit переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage и UCC.' };
+  const WHATS_NEW = { '0.28.6': 'Кнопки RetKit — в левом нижнем углу; маленький «×» над ними сворачивает их в язычок «RK» у края экрана, клик по язычку возвращает.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');
@@ -1862,6 +1863,8 @@
   }
   if (typeof sessionStorage !== 'undefined') setTimeout(showWhatsNew, 2500);
   try { W.__retkitUpdates = { checkUpdates, newer }; } catch {}
+  // «×» над кнопкой RetKit (UCC и студия) — свернуть в язычок у левого края.
+  try { if ((IS_UCC || IS_STUDIO) && typeof RetKitDock !== 'undefined') RetKitDock.mount({ ids: ['retkit-ucc-pill', 'retkit-ucc-menu'], anchor: { left: 10, bottom: 46 } }); } catch {}
   if (typeof sessionStorage !== 'undefined') { setTimeout(checkUpdates, 8000); setInterval(checkUpdates, 30 * 60000); }
 
   // ─── Прямая связь с агентом (без окна связи) ──────────────────────────────

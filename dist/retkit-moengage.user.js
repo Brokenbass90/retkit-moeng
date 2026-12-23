@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.15
-// @retkit-news  Кнопки RK и «Из UCC» переехали в левый нижний угол экрана — на маленьких экранах больше не закрывают кнопки MoEngage.
+// @version      0.13.16
+// @retkit-news  Кнопки RK и «Из UCC» — в левом нижнем углу; «×» над ними сворачивает их в язычок «RK» у края экрана.
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
 // @updateURL    https://raw.githubusercontent.com/Brokenbass90/retkit-moeng/main/dist/retkit-moengage.user.js
@@ -855,6 +855,92 @@
 
   root.__RetKitDomFixture = { capture, sanitize, download, clean };
 })(typeof window !== 'undefined' ? window : globalThis);
+
+/*
+ * dock.js — свернуть кнопки RetKit, чтобы не перекрывали страницу.
+ *
+ * На маленьких экранах кнопки RetKit в левом нижнем углу закрывают пункты меню
+ * MoEngage/UCC. Маленький «×» над кнопками прячет их все разом; вместо них у
+ * левого края остаётся узкий язычок «RK» — клик возвращает кнопки. Состояние
+ * запоминается для сайта (localStorage), окна RetKit при сворачивании закрываются.
+ *
+ *   RetKitDock.mount({ ids: ['…', …], anchor: { left: 10, bottom: 54 } })
+ * ids — плавающие элементы RetKit на этой странице. Пока ни одного нет на
+ * странице, ни «×», ни язычка тоже нет.
+ */
+var RetKitDock = (function () {
+  'use strict';
+  const KEY = 'retkit.dock.collapsed';
+  const CLS = 'rk-dock-off';
+  const X_ID = 'retkit-dock-x';
+  const TAB_ID = 'retkit-dock-tab';
+  const STYLE_ID = 'retkit-dock-style';
+  let opts = null;
+  let timer = 0;
+
+  const isOff = () => { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } };
+  const setOff = (v) => { try { v ? localStorage.setItem(KEY, '1') : localStorage.removeItem(KEY); } catch {} };
+
+  function style() {
+    if (document.getElementById(STYLE_ID)) return;
+    const s = document.createElement('style');
+    s.id = STYLE_ID;
+    s.textContent = `${opts.ids.map((id) => `html.${CLS} #${id}`).join(',')}{display:none!important}
+      #${X_ID}{position:fixed;z-index:2147483647;width:18px;height:18px;border-radius:50%;border:1px solid #334155;background:#0f1722;color:#a9b6c8;
+        font:700 11px/16px system-ui,sans-serif;text-align:center;cursor:pointer;padding:0;box-shadow:0 2px 6px rgba(0,0,0,.35);opacity:.85}
+      #${X_ID}:hover{opacity:1;color:#fff;border-color:#64748b}
+      #${TAB_ID}{position:fixed;left:0;bottom:24px;z-index:2147483647;width:20px;height:44px;border:0;border-radius:0 9px 9px 0;
+        background:#3b5bfd;color:#fff;font:700 10px/1 system-ui,sans-serif;cursor:pointer;padding:0;opacity:.75;writing-mode:vertical-rl;letter-spacing:1px;
+        box-shadow:0 2px 8px rgba(0,0,0,.3)}
+      #${TAB_ID}:hover{opacity:1;width:24px}
+      html:not(.${CLS}) #${TAB_ID}{display:none}
+      html.${CLS} #${X_ID}{display:none}`;
+    (document.head || document.documentElement).appendChild(s);
+  }
+
+  function apply() {
+    document.documentElement.classList.toggle(CLS, isOff());
+  }
+
+  function sync() {
+    if (!opts || !document.body) return;
+    const present = opts.ids.some((id) => document.getElementById(id));
+    let x = document.getElementById(X_ID);
+    let tab = document.getElementById(TAB_ID);
+    // Свёрнуто — язычок нужен, даже если кнопки скрыты (они на странице, просто display:none).
+    if (!present) { x?.remove(); tab?.remove(); return; }
+    style();
+    apply();
+    if (!x) {
+      x = document.createElement('button');
+      x.id = X_ID; x.type = 'button'; x.textContent = '×';
+      x.title = 'Свернуть кнопки RetKit (вернуть — язычок «RK» у левого края)';
+      x.style.left = `${opts.anchor.left}px`; x.style.bottom = `${opts.anchor.bottom}px`;
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setOff(true); apply();
+        try { opts.onCollapse?.(); } catch {}
+      });
+      document.body.appendChild(x);
+    }
+    if (!tab) {
+      tab = document.createElement('button');
+      tab.id = TAB_ID; tab.type = 'button'; tab.textContent = 'RK';
+      tab.title = 'Показать кнопки RetKit';
+      tab.addEventListener('click', (e) => { e.stopPropagation(); setOff(false); apply(); });
+      document.body.appendChild(tab);
+    }
+  }
+
+  function mount(options) {
+    opts = { ids: [], anchor: { left: 10, bottom: 54 }, ...options };
+    sync();
+    if (!timer) timer = setInterval(sync, 1500);
+    try { window.addEventListener('storage', (e) => { if (e.key === KEY) apply(); }); } catch {}
+  }
+
+  return { mount, sync, isOff, KEY };
+})();
 
 (function (root) {
   'use strict';
@@ -1841,7 +1927,7 @@
 
   root.__RetKitMoEngageCore = core;
   // Установленная версия — для подсказки «вышла новая версия» (её показывает RetKit UCC Export).
-  root.__RetKitMoEngageVersion = '0.13.15';
+  root.__RetKitMoEngageVersion = '0.13.16';
 
   if (typeof document === 'undefined' || !root.location || !isAllowedHost(root.location.hostname)) {
     return;
@@ -3406,7 +3492,7 @@
     bar.className = 'rk-topbar';
     const brand = document.createElement('div');
     brand.className = 'rk-brand';
-    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.15</span>';
+    brand.innerHTML = '<span class="rk-mark">RK</span><span>RetKit × MoEngage</span><span class="rk-version">v0.13.16</span>';
     const wrapBtn = makeButton('Wrap', () => {
       STATE.wrap = !STATE.wrap;
       localStorage.setItem('retkit-mo-wrap', String(STATE.wrap));
@@ -3431,7 +3517,7 @@
     workspace.appendChild(bar);
     try {
       root.__RetKitDiagnostics?.ensureUi?.(workspace, {
-        version: '0.13.15',
+        version: '0.13.16',
         getHtml: () => STATE.overlayEditor?.getValue?.() || STATE.nativeEditor?.getValue?.() || '',
       });
     } catch {}
@@ -5012,7 +5098,9 @@
     root.addEventListener?.('beforeunload', () => {
       if (STATE.launcherTimer) root.clearInterval?.(STATE.launcherTimer);
     }, { once: true });
-    console.log('[RetKit] MoEngage workspace v0.13.15 loaded');
+    console.log('[RetKit] MoEngage workspace v0.13.16 loaded');
+    // «×» над кнопками — свернуть RK и «Из UCC» в язычок у левого края (src/ucc/dock.js).
+    try { if (typeof RetKitDock !== 'undefined') RetKitDock.mount({ ids: ['retkit-mo-launcher', 'retkit-mo-ucc-fab', 'retkit-mo-ucc-pop'], anchor: { left: 8, bottom: 52 } }); } catch {}
   }
 
   boot();
@@ -7522,7 +7610,7 @@ module.exports = { isRtlLocale, applyRtl };
         const hello = protocol.makeClientMessage('hello', {
           workspaceId,
           page: String(root.location?.href || ''),
-          clientVersion: '0.13.15',
+          clientVersion: '0.13.16',
         });
         socket.send(JSON.stringify(hello));
       });
@@ -11224,7 +11312,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.15');
+    setTextContentIfChanged(version, 'v0.13.16');
     return true;
   }
 
@@ -15059,7 +15147,7 @@ module.exports = { isRtlLocale, applyRtl };
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.15' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.16' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -15085,7 +15173,7 @@ module.exports = { isRtlLocale, applyRtl };
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.15 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.16 loaded');
   }
 
   bootBridge();
