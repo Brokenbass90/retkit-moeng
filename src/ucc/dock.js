@@ -48,18 +48,18 @@ var RetKitDock = (function () {
       ${wins ? `:is(${wins}){left:var(--rk-wl,auto)!important;right:var(--rk-wr,auto)!important;top:var(--rk-wt,auto)!important;bottom:var(--rk-wb,auto)!important}` : ''}
       #${BAR_ID}{display:flex;gap:4px}
       #${BAR_ID} button{width:18px;height:18px;border-radius:50%;border:1px solid #334155;background:#0f1722;color:#a9b6c8;padding:0;
-        font:700 11px/16px system-ui,sans-serif;text-align:center;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.35);opacity:.85;touch-action:none}
+        font:700 11px/16px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;text-align:center;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.35);opacity:.85;touch-action:none}
       #${BAR_ID} button:hover{opacity:1;color:#fff;border-color:#64748b}
       #${BAR_ID} [data-a="gear"]{cursor:grab}
       #${MENU_ID}{position:fixed;z-index:2147483647;width:190px;padding:8px;border-radius:10px;background:#0f1722;color:#e6edf7;
-        border:1px solid #334155;box-shadow:0 12px 30px rgba(0,0,0,.45);font:12px/1.4 system-ui,sans-serif}
+        border:1px solid #334155;box-shadow:0 12px 30px rgba(0,0,0,.45);font:12px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif}
       #${MENU_ID} .t{color:#8b97ab;margin:0 2px 6px}
       #${MENU_ID} .g{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:6px}
-      #${MENU_ID} button{border:1px solid #2a3647;background:#152030;color:#e6edf7;border-radius:7px;padding:6px 4px;cursor:pointer;font:12px system-ui,sans-serif}
+      #${MENU_ID} button{border:1px solid #2a3647;background:#152030;color:#e6edf7;border-radius:7px;padding:6px 4px;cursor:pointer;font:12px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif}
       #${MENU_ID} button:hover{border-color:#3b82f6}
       #${MENU_ID} .w{display:block;width:100%;margin-top:4px;text-align:left;padding:6px 8px}
       #${TAB_ID}{position:fixed;z-index:2147483647;width:20px;height:44px;border:0;background:#3b5bfd;color:#fff;
-        font:700 10px/1 system-ui,sans-serif;cursor:pointer;padding:0;opacity:.7;writing-mode:vertical-rl;letter-spacing:1px;box-shadow:0 2px 8px rgba(0,0,0,.3)}
+        font:700 10px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;cursor:pointer;padding:0;opacity:.7;writing-mode:vertical-rl;letter-spacing:1px;box-shadow:0 2px 8px rgba(0,0,0,.3)}
       #${TAB_ID}:hover{opacity:1}
       html:not(.rk-dock-hidden) #${TAB_ID}{display:none}`;
     (document.head || html()).appendChild(s);
@@ -109,7 +109,11 @@ var RetKitDock = (function () {
     if (dock && !dragging) place(dock);
   }
 
-  function closeMenu() { document.getElementById(MENU_ID)?.remove(); }
+  let away = null;
+  function closeMenu() {
+    document.getElementById(MENU_ID)?.remove();
+    if (away) { document.removeEventListener('pointerdown', away, true); away = null; }
+  }
 
   function openMenu(anchorEl) {
     closeMenu();
@@ -131,25 +135,34 @@ var RetKitDock = (function () {
       e.stopPropagation();
       if (b.dataset.c) write(KEY_PLACE, { corner: b.dataset.c });
       if (b.dataset.a === 'hide') write(KEY_HIDDEN, true);
+      dragging = false;
       closeMenu(); apply();
     });
-    setTimeout(() => document.addEventListener('mousedown', function away(e) {
-      if (m.contains(e.target)) return;
-      closeMenu(); document.removeEventListener('mousedown', away, true);
-    }, true), 0);
+    // Клик мимо меню закрывает его. Обработчик живёт ровно столько, сколько это меню
+    // (раньше старый оставался и закрывал следующее меню до нажатия на угол).
+    setTimeout(() => {
+      if (document.getElementById(MENU_ID) !== m) return;
+      away = (e) => { if (!m.contains(e.target) && !e.target.closest?.(`#${BAR_ID}`)) closeMenu(); };
+      document.addEventListener('pointerdown', away, true);
+    }, 0);
   }
 
-  /** ⚙: клик — меню; потянули — двигаем контейнер (сохраняем центр в долях экрана). */
+  /**
+   * ⚙: клик — меню; потянули — двигаем контейнер (сохраняем центр в долях экрана).
+   * Движение и отпускание ловим на всём окне: на странице MoEngage pointerup до
+   * самой ⚙ доходит не всегда, и раньше перетаскивание «застревало» — после этого
+   * не работали ни углы из меню, ни новое перетаскивание.
+   */
   function wireGear(gear) {
     gear.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
+      e.stopPropagation();
       const dock = document.getElementById(DOCK_ID);
       if (!dock) return;
       const t0 = target(dock);
       const start = { cx: e.clientX, cy: e.clientY, x0: t0.x, y0: t0.y, w: t0.w, h: t0.h };
       let moved = false;
-      gear.setPointerCapture?.(e.pointerId);
       const move = (ev) => {
         const dx = ev.clientX - start.cx; const dy = ev.clientY - start.cy;
         if (!moved && Math.hypot(dx, dy) < 4) return;
@@ -158,20 +171,26 @@ var RetKitDock = (function () {
         const ny = Math.max(PAD, Math.min(innerHeight - PAD - start.h, start.y0 + dy));
         place(dock, { x: nx, y: ny, w: start.w, h: start.h });
       };
-      const up = () => {
-        gear.removeEventListener('pointermove', move);
-        gear.removeEventListener('pointerup', up);
-        gear.removeEventListener('pointercancel', up);
+      const finish = (ev) => {
+        removeEventListener('pointermove', move, true);
+        removeEventListener('pointerup', finish, true);
+        removeEventListener('pointercancel', finish, true);
+        removeEventListener('blur', finish, true);
         gear.style.cursor = '';
-        if (!moved) { document.getElementById(MENU_ID) ? closeMenu() : openMenu(gear); return; }
+        const wasDrag = moved;
+        dragging = false;
+        if (!wasDrag) {
+          if (ev && ev.type === 'pointerup') (document.getElementById(MENU_ID) ? closeMenu() : openMenu(gear));
+          return;
+        }
         const x = parseFloat(dock.style.left) || 0; const y = parseFloat(dock.style.top) || 0;
         write(KEY_PLACE, { fx: (x + start.w / 2) / innerWidth, fy: (y + start.h / 2) / innerHeight });
-        dragging = false;
         apply();
       };
-      gear.addEventListener('pointermove', move);
-      gear.addEventListener('pointerup', up);
-      gear.addEventListener('pointercancel', up);
+      addEventListener('pointermove', move, true);
+      addEventListener('pointerup', finish, true);
+      addEventListener('pointercancel', finish, true);
+      addEventListener('blur', finish, true);
     });
   }
 

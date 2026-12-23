@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit for MoEngage
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.13.18
+// @version      0.13.19
 // @retkit-news  Кнопки RK и «Из UCC» спрятаны в язычок «RK» у правого края; ⚙ — угол экрана или перетащить, × — снова в язычок.
 // @description  RetKit workspace with native MoEngage locale tabs, RTL and Test Campaign bridge.
 // @match        https://dashboard-02.moengage.com/*
@@ -1112,7 +1112,7 @@
       if (obsolete.includes(textOf(button))) button.remove();
     }
     const version = bar.querySelector('.rk-version');
-    setTextContentIfChanged(version, 'v0.13.18');
+    setTextContentIfChanged(version, 'v0.13.19');
     return true;
   }
 
@@ -4947,7 +4947,7 @@
     const api = originalsApi();
     if (!api || api.store) return;
     try {
-      api.store = api.createStore({ version: '0.13.18' }); // version: scripts/version-files.mjs
+      api.store = api.createStore({ version: '0.13.19' }); // version: scripts/version-files.mjs
       api.contextProvider = currentOriginalContext;
       api.onChange = () => refreshOriginalButton(true);
       api.store.prune().catch(() => {});
@@ -4973,7 +4973,7 @@
       if (localeTimer) clearInterval(localeTimer);
       if (subjectTimer) clearTimeout(subjectTimer);
     });
-    console.log('[RetKit] MoEngage bridge v0.13.18 loaded');
+    console.log('[RetKit] MoEngage bridge v0.13.19 loaded');
   }
 
   bootBridge();
