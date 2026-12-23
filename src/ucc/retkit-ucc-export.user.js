@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.28.9
-// @retkit-news  Кнопки RetKit спрятаны в язычок «RK» у правого края; ⚙ — угол экрана или перетащить, × — снова в язычок.
+// @version      0.29.0
+// @retkit-news  Агент может создавать письма в UCC пакетом: одно окно «Создать в INT/PROD» со списком писем и локалей.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
 // @match        https://ucc.int.iqoption.com/*
@@ -37,6 +37,7 @@
 /* @include mailgun-driver.js — инбокс-тесты через вход в свой Mailgun (сборка вставляет src/ucc/mailgun-driver.js) */
 
 /* @include direct-link.js — прямая связь агента с RetKit в UCC и MoEngage без окна связи */
+/* @include ucc-create.js — создание писем в UCC пакетом по команде агента (одно окно подтверждения) */
 /* @include dock.js — ⚙ где на экране кнопки RetKit (углы, перетаскивание) и × свернуть в язычок */
 
 /* @include placeholder-qa.js — проверка плейсхолдеров (сборка вставляет сюда src/ucc/placeholder-qa.js) */
@@ -325,7 +326,7 @@
     };
   }
 
-  const VERSION = '0.28.9';
+  const VERSION = '0.29.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1388,8 +1389,48 @@
       AI.timer = setInterval(beat, 3000);
     }
     const textCap = (html, max) => (html.length > max ? { html: html.slice(0, max), truncated: html.length } : { html });
+    // ─── Создание писем пакетом (агент → одно окно подтверждения у человека) ───
+    function confirmCreatePlan(sum) {
+      return new Promise((resolve) => {
+        document.getElementById('retkit-ucc-create')?.remove();
+        const prod = sum.env === 'PROD';
+        const box = el2('div', 'position:fixed;inset:0;z-index:2147483600;background:rgba(2,6,23,.55);display:flex;align-items:center;justify-content:center;font:13px/1.45 system-ui,sans-serif');
+        box.id = 'retkit-ucc-create';
+        const card = el2('div', `width:min(640px,94vw);max-height:86vh;overflow:auto;background:#0f1722;color:#e6edf7;border-radius:14px;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.5);border:2px solid ${prod ? '#dc2626' : '#2563eb'}`);
+        card.append(el2('div', `font:700 15px system-ui,sans-serif;margin-bottom:6px;color:${prod ? '#fca5a5' : '#e6edf7'}`, `${prod ? '⚠ БОЕВОЙ UCC (PROD) · ' : ''}RetKit: создать письма в UCC ${sum.env} — ${sum.items.length}`));
+        card.append(el2('div', 'color:#94a3b8;margin-bottom:8px', `Параметры как у письма «${sum.donor.name}» #${sum.donor.id}: ${Object.entries(sum.params).map(([k, v]) => `${k.replace(/^email_|_id$|_name$/g, '')}=${v}`).join(' · ')}`));
+        for (const it of sum.items) {
+          const row = el2('div', 'padding:6px 8px;margin:4px 0;border-radius:8px;background:#111c2b;border:1px solid #1f2a3a');
+          row.append(el2('b', '', it.name));
+          row.append(el2('span', `margin-left:8px;color:${/обновить/.test(it.action) ? '#fbbf24' : '#86efac'}`, it.action));
+          row.append(el2('div', 'color:#94a3b8;font-size:12px', `локали: ${it.locales.map((c) => c.toUpperCase()).join(', ')}${it.unknown.length ? ` · нет в UCC, пропущу: ${it.unknown.map((c) => c.toUpperCase()).join(', ')}` : ''}`));
+          card.append(row);
+        }
+        card.append(el2('div', 'color:#94a3b8;margin-top:8px', '«Set as Ready» не нажимается. Письмо с тем же именем не дублируется — обновляются его локали (копия старых — в «↶ Откатить»).'));
+        const bar = el2('div', 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px');
+        const no = el2('button', 'padding:8px 14px;border-radius:8px;border:1px solid #334155;background:transparent;color:#e6edf7;cursor:pointer', 'Отмена');
+        const yes = el2('button', `padding:8px 14px;border-radius:8px;border:0;background:${prod ? '#dc2626' : '#2563eb'};color:#fff;font-weight:700;cursor:pointer`, `Создать в ${sum.env}`);
+        bar.append(no, yes); card.append(bar); box.append(card); document.body.append(box);
+        let done = false;
+        const finish = (v) => { if (done) return; done = true; clearTimeout(timer); box.remove(); resolve(v); };
+        const timer = setTimeout(() => finish(false), 8 * 60000);
+        no.onclick = () => finish(false);
+        yes.onclick = () => finish(true);
+      });
+    }
+    const UCC_CREATE = typeof RetKitUccCreate !== 'undefined' ? RetKitUccCreate.make({
+      uccApi, getLocaleCatalog, pushInner: pushToUccInner, asList, uccUrl, envName, confirmPlan: confirmCreatePlan,
+    }) : null;
     const AI_TOOLS = {
       async status() { return aiStatus(); },
+      async options(args = {}) {
+        if (!UCC_CREATE) throw new Error('модуль создания писем не загрузился — переустановите RetKit UCC Export');
+        return UCC_CREATE.options(args);
+      },
+      async create_templates(args = {}) {
+        if (!UCC_CREATE) throw new Error('модуль создания писем не загрузился — переустановите RetKit UCC Export');
+        return UCC_CREATE.create(args);
+      },
       async read_email({ id, kind, locale, html = true, maxChars = 120000 } = {}) {
         const { mail, locales } = await mailForCheck(id || templateId(), kind || pageKind());
         const want = locale ? String(locale).toLowerCase() : '';
@@ -1837,7 +1878,7 @@
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
+  const WHATS_NEW = { '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');

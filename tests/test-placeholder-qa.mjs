@@ -187,7 +187,7 @@ assert.match(ucc, /onSaveContracts: \(changed\) => gm\.set\(QA_CONTRACTS/, 'св
   const us = fs.readFileSync(new URL('../src/ucc/retkit-ucc-export.user.js', import.meta.url), 'utf8');
   const tools = us.match(/const AI_TOOLS = \{([\s\S]*?)\n    \};/)[1];
   const names = [...tools.matchAll(/\n      async (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(names, ['status', 'read_email', 'check_placeholders', 'preview_text', 'open_check', 'list_templates']);
+  assert.deepEqual(names, ['status', 'options', 'create_templates', 'read_email', 'check_placeholders', 'preview_text', 'open_check', 'list_templates']);
   assert.doesNotMatch(tools, /pushToUcc|putJson|method: 'PUT'|method: 'POST'|\/status\/3|setSubject|setValue/, 'агент в UCC ничего не пишет');
   assert.match(us, /event\.origin !== AI\.origin \|\| event\.source !== AI\.win/, 'команды принимаются только от своего окна связи');
   assert.match(us, /🤖 Подключить AI/);
