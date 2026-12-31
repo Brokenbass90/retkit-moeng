@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.29.0
+// @version      0.30.0
 // @retkit-news  Агент может создавать письма в UCC пакетом: одно окно «Создать в INT/PROD» со списком писем и локалей.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
@@ -326,7 +326,7 @@
     };
   }
 
-  const VERSION = '0.29.0';
+  const VERSION = '0.30.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1418,8 +1418,17 @@
         yes.onclick = () => finish(true);
       });
     }
+    /** Адреса справочников, которые эта страница UCC уже загружала сама (фильтры Brand, Company, Microservice…). Только чтение. */
+    function pageApiUrls(host) {
+      if (host !== location.host) return [];
+      try {
+        return W.performance.getEntriesByType('resource').map((e) => new URL(e.name))
+          .filter((u) => u.host === host && u.pathname.startsWith('/api/') && !/\/\d+(\/|$)|\/(copy|test|logout|delete)\b/.test(u.pathname))
+          .map((u) => u.pathname + u.search);
+      } catch { return []; }
+    }
     const UCC_CREATE = typeof RetKitUccCreate !== 'undefined' ? RetKitUccCreate.make({
-      uccApi, getLocaleCatalog, pushInner: pushToUccInner, asList, uccUrl, envName, confirmPlan: confirmCreatePlan,
+      uccApi, getLocaleCatalog, pushInner: pushToUccInner, asList, uccUrl, envName, confirmPlan: confirmCreatePlan, pageApiUrls,
     }) : null;
     const AI_TOOLS = {
       async status() { return aiStatus(); },
@@ -1878,7 +1887,7 @@
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
+  const WHATS_NEW = { '0.30.0': 'Новое: окно «＋ Создать письма в UCC» в конструкторе студии («Выгрузить ▾») — бренд, компания, микросервис, категория, отправитель и имена для всего пакета; письма создаются черновиками на INT после вашего «Создать» здесь, в UCC.', '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');

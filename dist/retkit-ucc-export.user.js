@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.29.0
+// @version      0.30.0
 // @retkit-news  Агент может создавать письма в UCC пакетом: одно окно «Создать в INT/PROD» со списком писем и локалей.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
@@ -1024,9 +1024,38 @@ const RetKitDirect = (() => {
   const PARAM_KEYS = ['brand_id', 'company_id', 'microservice_name', 'email_category_id', 'email_sender_id'];
   const presetKeyOf = (tpl) => Object.keys(tpl || {}).find((k) => /preset/i.test(k) && /_id$/.test(k)) || '';
   const hostOf = (env) => (String(env || 'int').toLowerCase() === 'prod' ? 'ucc.iqoption.com' : 'ucc.int.iqoption.com');
-  const nameOf = (x) => (x && typeof x === 'object' ? x.name || x.title || x.short_name || '' : '');
+  const nameOf = (x) => (x && typeof x === 'object' ? x.name || x.title || x.Title || x.Name || x.short_name || '' : '');
+  const STATUS = { 1: 'Draft', 3: 'Ready' };
+  const DICT_KINDS = [['companies', /compan/i], ['microservices', /micro-?_?service/i], ['categories', /categor/i], ['brands', /brand/i]];
+  const kindOf = (key) => DICT_KINDS.find(([, re]) => re.test(String(key || '')))?.[0] || '';
 
-  function make({ uccApi, getLocaleCatalog, pushInner, asList, uccUrl, envName, confirmPlan }) {
+  /** Справочники из ответа UCC (/api/init и списки фильтров): вид списка — по имени поля или адреса. */
+  function collectDicts(value, key, out, brandId = null, depth = 0) {
+    if (!value || typeof value !== 'object' || depth > 5) return;
+    if (Array.isArray(value)) {
+      const kind = kindOf(key);
+      for (const x of value) {
+        if (kind === 'microservices') {
+          const name = typeof x === 'string' ? x : x?.Name || x?.name || '';
+          if (name) out.microservices.set(name, (typeof x === 'object' && (x.Title || x.title)) || out.microservices.get(name) || '');
+          continue;
+        }
+        if (!x || typeof x !== 'object') continue;
+        const id = x.id ?? x.Id;
+        if (kind && id != null && nameOf(x)) {
+          const prev = out[kind].get(String(id)) || {};
+          const own = x.brand_id ?? (kind === 'companies' ? brandId : null) ?? prev.brand_id ?? null;
+          out[kind].set(String(id), { id, name: nameOf(x), ...(kind === 'companies' ? { brand_id: own } : {}) });
+        }
+        const inner = kind === 'brands' && id != null ? id : brandId;
+        for (const [k, v] of Object.entries(x)) if (v && typeof v === 'object') collectDicts(v, k, out, inner, depth + 1);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(value)) if (v && typeof v === 'object') collectDicts(v, /^(data|items|results|list)$/.test(k) ? key : k, out, brandId, depth + 1);
+  }
+
+  function make({ uccApi, getLocaleCatalog, pushInner, asList, uccUrl, envName, confirmPlan, pageApiUrls = () => [] }) {
     async function recent(api, pages = 3) {
       const out = [];
       for (let p = 1; p <= pages; p += 1) {
@@ -1037,39 +1066,70 @@ const RetKitDirect = (() => {
       return out;
     }
 
-    /** Что можно выбрать на стенде: бренды, компании, микросервисы, категории, отправители, пресеты, локали + готовые наборы из писем. */
-    async function options({ env = 'int', brand_id } = {}) {
+    async function sendersOf(api, brand_id) {
+      for (const url of [`/api/email/senders/?brand_id=${brand_id}`, '/api/email/senders']) {
+        try {
+          const list = asList(await api.get(url)).map((s) => ({ id: s.id, name: [s.email || s.address || '', s.name || ''].filter(Boolean).join(' · '), brand_id: s.brand_id ?? null }))
+            .filter((s) => s.brand_id == null || String(s.brand_id) === String(brand_id));
+          if (list.length) return list;
+        } catch {}
+      }
+      return [];
+    }
+
+    /** Полные справочники стенда: /api/init + те же адреса, из которых страница UCC наполняет свои фильтры. */
+    async function dictionaries(api, host) {
+      const out = { brands: new Map(), companies: new Map(), microservices: new Map(), categories: new Map() };
+      const urls = ['/api/init', '/api/email/categories', ...pageApiUrls(host).filter((u) => kindOf(u.split('?')[0]))];
+      await Promise.all([...new Set(urls)].slice(0, 12).map(async (url) => {
+        try { collectDicts(await api.get(url), url.split('?')[0].split('/').pop(), out); } catch {}
+      }));
+      return out;
+    }
+
+    /**
+     * Что можно выбрать на стенде: бренды, компании, микросервисы, категории, отправители (brand_id), пресеты,
+     * локали + готовые наборы из писем. only: 'senders' — быстро, только отправители бренда.
+     */
+    async function options({ env = 'int', brand_id, only } = {}) {
       const host = hostOf(env);
       const api = uccApi(host);
-      const list = await recent(api, 3);
-      const brands = new Map(); const companies = new Map(); const micro = new Map(); const combos = new Map();
+      if (only === 'senders') return { env: envName(host), brand_id, senders: brand_id == null ? [] : await sendersOf(api, brand_id) };
+      const [list, dict, catalog, presetList, senders] = await Promise.all([
+        recent(api, 3), dictionaries(api, host), getLocaleCatalog(host),
+        api.get('/api/email/presets?page=1&perpage=100&sort_order=descend&sort_by=updated_at').then(asList).catch(() => []),
+        brand_id != null ? sendersOf(api, brand_id) : [],
+      ]);
+      const micro = new Map(); const combos = new Map();
+      // Письма дополняют справочники: чего нет в списках стенда, но уже используется.
       for (const t of list) {
-        if (t.brand_id != null) brands.set(String(t.brand_id), nameOf(t.brand) || t.brand_name || brands.get(String(t.brand_id)) || '');
-        if (t.company_id != null) companies.set(String(t.company_id), { name: nameOf(t.company) || t.company_name || companies.get(String(t.company_id))?.name || '', brand_id: t.brand_id });
-        if (t.microservice_name) micro.set(t.microservice_name, (micro.get(t.microservice_name) || 0) + 1);
-        const key = [t.brand_id, t.company_id, t.microservice_name, t.email_category_id, t.email_sender_id].join('|');
-        if (!combos.has(key)) combos.set(key, { like: t.id, example: t.name, brand_id: t.brand_id, company_id: t.company_id ?? null, microservice_name: t.microservice_name, email_category_id: t.email_category_id, email_sender_id: t.email_sender_id, count: 0 });
+        if (t.brand_id != null && !dict.brands.get(String(t.brand_id))?.name) dict.brands.set(String(t.brand_id), { id: t.brand_id, name: nameOf(t.brand) || t.brand_name || '' });
+        if (t.company_id != null) {
+          const known = dict.companies.get(String(t.company_id));
+          dict.companies.set(String(t.company_id), { id: t.company_id, name: known?.name || nameOf(t.company) || t.company_name || '', brand_id: known?.brand_id ?? t.brand_id ?? null });
+        }
+        const service = t.microservice_name || t.microservice?.Name || '';
+        if (service) {
+          micro.set(service, (micro.get(service) || 0) + 1);
+          if (!dict.microservices.get(service)) dict.microservices.set(service, t.microservice?.Title || '');
+        }
+        const key = [t.brand_id, t.company_id, service, t.email_category_id, t.email_sender_id].join('|');
+        if (!combos.has(key)) combos.set(key, { like: t.id, example: t.name, brand_id: t.brand_id, company_id: t.company_id ?? null, microservice_name: service, email_category_id: t.email_category_id, email_sender_id: t.email_sender_id, count: 0 });
         combos.get(key).count += 1;
       }
-      const categories = asList(await api.get('/api/email/categories').catch(() => [])).map((c) => ({ id: c.id, name: nameOf(c) }));
-      let senders = [];
-      if (brand_id != null) {
-        for (const url of [`/api/email/senders/?brand_id=${brand_id}`, '/api/email/senders']) {
-          try { senders = asList(await api.get(url)).map((s) => ({ id: s.id, name: s.email || s.address || s.name || '', brand_id: s.brand_id })); if (senders.length) break; } catch {}
-        }
-      }
-      let presets = [];
-      try { presets = asList(await api.get('/api/email/presets?page=1&perpage=100&sort_order=descend&sort_by=updated_at')).map((p) => ({ id: p.id, name: p.name, brand_id: p.brand_id })); } catch {}
-      const catalog = await getLocaleCatalog(host);
+      const byName = (a, b) => String(a.name).localeCompare(String(b.name));
+      const services = [...dict.microservices.keys()].sort((a, b) => (micro.get(b) || 0) - (micro.get(a) || 0) || a.localeCompare(b));
       return {
         env: envName(host), host,
-        brands: [...brands].map(([id, name]) => ({ id, name })),
-        companies: [...companies].map(([id, v]) => ({ id, ...v })),
-        microservices: [...micro].sort((a, b) => b[1] - a[1]).map(([name]) => name),
-        categories, senders, presets,
+        brands: [...dict.brands.values()].sort(byName),
+        companies: [...dict.companies.values()].sort(byName),
+        microservices: services,
+        microserviceTitles: Object.fromEntries(services.filter((n) => dict.microservices.get(n)).map((n) => [n, dict.microservices.get(n)])),
+        categories: [...dict.categories.values()].sort(byName),
+        senders, presets: presetList.map((p) => ({ id: p.id, name: p.name, brand_id: p.brand_id ?? null })),
         locales: Object.keys(catalog).sort(),
         sets: [...combos.values()].sort((a, b) => b.count - a.count).slice(0, 25),
-        note: 'Проще всего: like = id письма с нужными параметрами (из sets) — новое письмо возьмёт его бренд, компанию, микросервис, категорию, отправителя и пресет. Поля params переопределяют отдельные значения.',
+        note: 'Проще всего: like = id письма с нужными параметрами (из sets) — новое письмо возьмёт его бренд, компанию, микросервис, категорию, отправителя и пресет. Поля params переопределяют отдельные значения, null — «без значения». Новое письмо — всегда Draft.',
       };
     }
 
@@ -1095,9 +1155,10 @@ const RetKitDirect = (() => {
         return api.get(`${API}/${hit.id}`);
       }
       const list = await recent(api, 3);
-      const same = (t) => (params.brand_id == null || String(t.brand_id) === String(params.brand_id))
-        && (!params.microservice_name || t.microservice_name === params.microservice_name);
-      const hit = list.find(same) || list.find((t) => params.brand_id == null || String(t.brand_id) === String(params.brand_id));
+      // Самое похожее письмо: бренд обязателен, дальше — сколько параметров совпало.
+      const score = (t) => PARAM_KEYS.filter((k) => params[k] != null && String(t[k]) === String(params[k])).length;
+      const hit = list.filter((t) => params.brand_id == null || String(t.brand_id) === String(params.brand_id)).sort((a, b) => score(b) - score(a))[0]
+        || (params.brand_id != null && params.email_sender_id != null && params.microservice_name ? list[0] : null);
       if (!hit) throw new Error('не нашёл письмо-образец: укажите like (id письма с нужными параметрами) — ucc_options покажет наборы');
       return api.get(`${API}/${hit.id}`);
     }
@@ -1115,14 +1176,21 @@ const RetKitDirect = (() => {
       const items = (Array.isArray(args.items) ? args.items : []).map((it) => ({ name: cleanName(it.name), locales: (it.locales || []).map((l) => ({ code: String(l.code || '').toLowerCase(), subject: String(l.subject || ''), html: String(l.html || '') })).filter((l) => l.code && l.html) }));
       if (!items.length) throw new Error('нет писем (items)');
       for (const it of items) if (!it.name) throw new Error('у письма нет имени');
-      const params = { ...(args.params || {}) };
+      // Из окна студии id приходят строкой («5»), а UCC ждёт число.
+      const params = Object.fromEntries(Object.entries(args.params || {}).map(([k, v]) => [k, /_id$/.test(k) && typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v]));
       const donor = await pickDonor(api, args.like, params);
       const presetKey = presetKeyOf(donor);
       const base = {};
       for (const k of PARAM_KEYS) if (donor[k] != null) base[k] = donor[k];
       if (presetKey && donor[presetKey] != null) base[presetKey] = donor[presetKey];
-      for (const k of PARAM_KEYS) if (params[k] != null && params[k] !== '') base[k] = params[k];
-      if (params.preset_id != null && params.preset_id !== '') base[presetKey || 'preset_id'] = params.preset_id;
+      const has = (k) => params[k] !== undefined && params[k] !== '';
+      // Другой бренд — компания, отправитель и пресет образца к нему не относятся.
+      if (has('brand_id') && String(params.brand_id) !== String(donor.brand_id)) for (const k of ['company_id', 'email_sender_id', presetKey]) delete base[k];
+      for (const k of PARAM_KEYS) if (has(k)) base[k] = params[k]; // null — «без компании»
+      if (has('preset_id')) base[presetKey || 'preset_id'] = params.preset_id;
+      for (const k of Object.keys(base)) if (base[k] === null && donor[k] == null) delete base[k]; // у образца этого и так нет
+      const lost = [['brand_id', 'бренд'], ['microservice_name', 'микросервис'], ['email_sender_id', 'отправитель']].filter(([k]) => base[k] == null || base[k] === '').map(([, t]) => t);
+      if (lost.length) throw new Error(`не выбрано: ${lost.join(', ')}`);
       const catalog = await getLocaleCatalog(host);
 
       // План: что создаём, что обновляем (имя уже есть), каких локалей нет в UCC.
@@ -1132,10 +1200,12 @@ const RetKitDirect = (() => {
         const unknown = it.locales.filter((l) => catalog[l.code] == null).map((l) => l.code);
         plan.push({ ...it, exist: exist ? { id: exist.id, status: exist.status_id } : null, unknown });
       }
+      const seen = new Set();
+      for (const p of plan) { if (seen.has(p.name)) throw new Error(`два письма с одним именем «${p.name}»`); seen.add(p.name); }
       const summary = {
         env, host, donor: { id: donor.id, name: donor.name },
         params: base,
-        items: plan.map((p) => ({ name: p.name, action: p.exist ? `обновить #${p.exist.id}` : 'создать', locales: p.locales.map((l) => l.code), unknown: p.unknown })),
+        items: plan.map((p) => ({ name: p.name, action: p.exist ? `обновить #${p.exist.id}` : 'создать', ...(p.exist ? { id: p.exist.id, status: STATUS[p.exist.status] || String(p.exist.status ?? ''), url: uccUrl(host, 'email', p.exist.id) } : {}), locales: p.locales.map((l) => l.code), unknown: p.unknown })),
       };
       if (args.dryRun) return { dryRun: true, ...summary };
 
@@ -1169,6 +1239,18 @@ const RetKitDirect = (() => {
           r.url = uccUrl(host, 'email', id);
           const pushed = await pushInner({ host, kind: 'email', id }, p.locales, { report: () => {}, ask: () => true, fromName: p.name });
           r.ok = pushed?.ok || []; r.failed = pushed?.failed || []; r.skipped = pushed?.skipped || []; r.warn = pushed?.warn || [];
+          // Что получилось на самом деле: статус, параметры, лишние локали образца.
+          try {
+            const now = await api.get(`${API}/${id}`);
+            r.status = STATUS[now.status_id] || String(now.status_id ?? '');
+            if (r.created) {
+              const mine = new Set(p.locales.map((l) => String(catalog[l.code])));
+              const extra = (now.locales || []).filter((l) => !mine.has(String(l.locale_id))).map((l) => String(l.locale?.short_name || l.locale_id).toLowerCase());
+              if (extra.length) r.extraLocales = extra;
+              const differ = PARAM_KEYS.filter((k) => k in base && now[k] !== undefined && String(now[k] ?? '') !== String(base[k] ?? ''));
+              if (differ.length) r.paramsDiffer = differ.map((k) => `${k}: в UCC ${now[k]}, просили ${base[k]}`);
+            }
+          } catch {}
         } catch (error) {
           r.error = error?.message || String(error);
         }
@@ -2714,7 +2796,7 @@ var RetKitDock = (function () {
     };
   }
 
-  const VERSION = '0.29.0';
+  const VERSION = '0.30.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -3806,8 +3888,17 @@ var RetKitDock = (function () {
         yes.onclick = () => finish(true);
       });
     }
+    /** Адреса справочников, которые эта страница UCC уже загружала сама (фильтры Brand, Company, Microservice…). Только чтение. */
+    function pageApiUrls(host) {
+      if (host !== location.host) return [];
+      try {
+        return W.performance.getEntriesByType('resource').map((e) => new URL(e.name))
+          .filter((u) => u.host === host && u.pathname.startsWith('/api/') && !/\/\d+(\/|$)|\/(copy|test|logout|delete)\b/.test(u.pathname))
+          .map((u) => u.pathname + u.search);
+      } catch { return []; }
+    }
     const UCC_CREATE = typeof RetKitUccCreate !== 'undefined' ? RetKitUccCreate.make({
-      uccApi, getLocaleCatalog, pushInner: pushToUccInner, asList, uccUrl, envName, confirmPlan: confirmCreatePlan,
+      uccApi, getLocaleCatalog, pushInner: pushToUccInner, asList, uccUrl, envName, confirmPlan: confirmCreatePlan, pageApiUrls,
     }) : null;
     const AI_TOOLS = {
       async status() { return aiStatus(); },
@@ -4266,7 +4357,7 @@ var RetKitDock = (function () {
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
+  const WHATS_NEW = { '0.30.0': 'Новое: окно «＋ Создать письма в UCC» в конструкторе студии («Выгрузить ▾») — бренд, компания, микросервис, категория, отправитель и имена для всего пакета; письма создаются черновиками на INT после вашего «Создать» здесь, в UCC.', '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');

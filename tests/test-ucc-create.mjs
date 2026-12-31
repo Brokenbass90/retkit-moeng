@@ -107,4 +107,48 @@ assert.equal(hostOf(), 'ucc.int.iqoption.com');
   assert.equal(o.presets[0].id, 42);
   assert.equal(o.locales.join(','), 'en,es,pt');
 }
+// Полные справочники: /api/init (компании внутри бренда) + адреса фильтров самой страницы; письма только дополняют.
+{
+  const f = fakeUcc();
+  const get = f.api.get;
+  f.api.get = async (path) => {
+    if (path === '/api/init') return { data: { brands: [{ id: 1, name: 'IQ Option', companies: [{ id: 5, name: 'Goshawk' }] }, { id: 2, name: 'IQBroker' }], locales: [{ id: 1, short_name: 'en' }] } };
+    if (path === '/api/microservices?x=1') return [{ Name: 'antifraud', Title: 'Antifraud' }, { Name: 'Retention', Title: 'Retention' }];
+    if (path === '/api/companies') return { data: [{ id: 6, name: 'IQBroker Europe', brand_id: 2 }] };
+    return get(path);
+  };
+  const ucc = make({ uccApi: () => f.api, getLocaleCatalog: async () => ({ en: 1 }), pushInner: async () => ({}), asList: (v) => (Array.isArray(v) ? v : v?.data || []), uccUrl: () => '', envName: () => 'INT', confirmPlan: async () => true, pageApiUrls: () => ['/api/microservices?x=1', '/api/companies', '/api/users'] });
+  const o = await ucc.options({ env: 'int' });
+  assert.equal(o.brands.map((b) => b.name).join(), 'IQ Option,IQBroker');
+  assert.equal(o.companies.map((c) => `${c.name}:${c.brand_id}`).join(), 'Goshawk:1,IQBroker Europe:2');
+  assert.equal(o.microservices.join(), 'Retention,antifraud', 'чаще используемые — выше');
+  assert.equal(o.microserviceTitles.antifraud, 'Antifraud');
+  assert.equal(o.categories[0].name, 'System');
+  assert.ok(!f.calls.some((c) => c[1] === '/api/users'), 'лишние адреса не читаем');
+  const only = await ucc.options({ only: 'senders', brand_id: 1 });
+  assert.equal(only.senders[0].id, 7);
+}
+// Другой бренд: компания, отправитель и пресет образца не переезжают; null — «без компании».
+{
+  const f = fakeUcc();
+  const mk = build(f);
+  await assert.rejects(() => mk.create({ like: 10, params: { brand_id: 2 }, items: [items[0]], dryRun: true }), /не выбрано: отправитель/);
+  const r = await mk.create({ like: 10, params: { brand_id: 2, email_sender_id: 8 }, items: [items[0]], dryRun: true });
+  assert.ok(!('company_id' in r.params) && !('email_preset_id' in r.params));
+  const text = await mk.create({ like: 10, params: { brand_id: '2', email_sender_id: '8' }, items: [items[0]], dryRun: true });
+  assert.deepEqual([text.params.brand_id, text.params.email_sender_id], [2, 8], 'id строкой → число');
+  const none = await mk.create({ like: 10, params: { company_id: null }, items: [items[0]], dryRun: true });
+  assert.equal(none.params.company_id, null);
+  await assert.rejects(() => mk.create({ like: 10, items: [items[0], { ...items[0], name: 'kyc_approved' }], dryRun: true }), /одним именем/);
+}
+// Итог сверяется с UCC: лишние локали образца и не те параметры видны.
+{
+  const f = fakeUcc();
+  const send = f.api.send;
+  f.api.send = async (method, path, body) => { const r = await send(method, path, body); Object.assign(f.db.get(r.id), { status_id: 1, microservice_name: 'other', locales: [{ locale_id: 1, locale: { short_name: 'EN' } }, { locale_id: 3, locale: { short_name: 'ES' } }] }); return r; };
+  const r = await build(f).create({ like: 10, items: [items[0]] });
+  assert.equal(r.results[0].status, 'Draft');
+  assert.equal(r.results[0].extraLocales.join(), 'es');
+  assert.match(r.results[0].paramsDiffer.join(), /microservice_name: в UCC other, просили Retention/);
+}
 console.log('test-ucc-create: ok');
