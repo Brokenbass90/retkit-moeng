@@ -10,7 +10,7 @@ const { make, hostOf } = ctx.RetKitUccCreate;
 
 function fakeUcc({ copyFails = false } = {}) {
   const db = new Map([[10, { id: 10, name: 'donor-welcome', brand_id: 1, company_id: 5, microservice_name: 'Retention', email_category_id: 3, email_sender_id: 7, email_preset_id: 42, locales: [{ locale_id: 1, locale: { short_name: 'EN' } }] }],
-    [11, { id: 11, name: 'already-there', brand_id: 1, microservice_name: 'Retention', locales: [] }]]);
+    [11, { id: 11, name: 'already-there', brand_id: 1, company_id: 5, microservice_name: 'Retention', locales: [] }]]);
   let next = 100;
   const calls = [];
   const api = {
@@ -150,5 +150,24 @@ assert.equal(hostOf(), 'ucc.int.iqoption.com');
   assert.equal(r.results[0].status, 'Draft');
   assert.equal(r.results[0].extraLocales.join(), 'es');
   assert.match(r.results[0].paramsDiffer.join(), /microservice_name: в UCC other, просили Retention/);
+}
+// Имя в UCC не уникально: чужое письмо с тем же именем не трогаем; свой микросервис — у каждого письма.
+{
+  const f = fakeUcc();
+  f.db.set(12, { id: 12, name: 'fraud', brand_id: 41, microservice_name: 'Retention', status_id: 3, locales: [] });
+  f.db.set(13, { id: 13, name: 'fraud', brand_id: 1, company_id: 5, microservice_name: 'antifraud', status_id: 3, locales: [] });
+  const one = (service) => [{ name: 'fraud', params: service ? { microservice_name: service } : undefined, locales: items[0].locales.slice(0, 1) }];
+  const other = await build(f).create({ like: 10, items: one(), dryRun: true });
+  assert.equal(other.items[0].action, 'создать', 'у другого бренда и микросервиса — другое письмо');
+  assert.equal(other.items[0].namesakes, 2);
+  const mine = await build(f).create({ like: 10, items: one('antifraud'), dryRun: true });
+  assert.match(mine.items[0].action, /обновить #13/);
+  assert.equal(mine.items[0].status, 'Ready');
+  const r = await build(f).create({ like: 10, params: { microservice_name: 'Retention' }, items: [{ ...items[0], params: { microservice_name: 'billing' } }, { ...items[0], name: 'second' }] });
+  const posts = f.calls.filter((c) => c[0] === 'POST').map((c) => c[2].microservice_name);
+  assert.deepEqual(posts, ['billing', 'Retention']);
+  assert.ok(r.results.every((x) => x.created && !x.paramsDiffer));
+  f.db.set(14, { ...f.db.get(13), id: 14 });
+  await assert.rejects(() => build(f).create({ like: 10, items: one('antifraud'), dryRun: true }), /несколько: #13, #14/);
 }
 console.log('test-ucc-create: ok');

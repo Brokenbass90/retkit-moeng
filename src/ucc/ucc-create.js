@@ -75,6 +75,17 @@
       return out;
     }
 
+    const dictCache = {};
+    async function dictionariesOnce(api, host) {
+      dictCache[host] = dictCache[host] || await dictionaries(api, host);
+      return dictCache[host];
+    }
+    /** Параметры словами — для окна подтверждения (человек не обязан знать id). */
+    function labelsOf(dict, base) {
+      const name = (kind, id) => (id == null ? '' : dict[kind].get(String(id))?.name || `#${id}`);
+      return { brand: name('brands', base.brand_id), company: name('companies', base.company_id), category: name('categories', base.email_category_id) };
+    }
+
     /**
      * Что можно выбрать на стенде: бренды, компании, микросервисы, категории, отправители (brand_id), пресеты,
      * локали + готовые наборы из писем. only: 'senders' — быстро, только отправители бренда.
@@ -84,7 +95,7 @@
       const api = uccApi(host);
       if (only === 'senders') return { env: envName(host), brand_id, senders: brand_id == null ? [] : await sendersOf(api, brand_id) };
       const [list, dict, catalog, presetList, senders] = await Promise.all([
-        recent(api, 3), dictionaries(api, host), getLocaleCatalog(host),
+        recent(api, 3), dictionariesOnce(api, host), getLocaleCatalog(host),
         api.get('/api/email/presets?page=1&perpage=100&sort_order=descend&sort_by=updated_at').then(asList).catch(() => []),
         brand_id != null ? sendersOf(api, brand_id) : [],
       ]);
@@ -121,24 +132,40 @@
       };
     }
 
-    async function findByName(api, name) {
-      const q = encodeURIComponent(name);
-      for (const url of [`${API}?page=1&perpage=100&name=${q}`, `${API}?page=1&perpage=100&search=${q}`]) {
-        try { const hit = asList(await api.get(url)).find((t) => t.name === name); if (hit) return hit; } catch {}
+    const serviceOf = (t) => t?.microservice_name || t?.microservice?.Name || '';
+    /**
+     * Все письма стенда с этим именем. Имя в UCC не уникально: «fraud» есть у десятков брендов
+     * и компаний, поэтому какое из них «то самое», решает sameMail. cache — на один вызов create.
+     */
+    async function findByName(api, name, cache = {}) {
+      const exact = (list) => list.filter((t) => t.name === name);
+      const q = String(name).toLowerCase();
+      for (const key of ['name', 'search']) {
+        try {
+          const list = asList(await api.get(`${API}?page=1&perpage=100&${key}=${encodeURIComponent(name)}`));
+          // Стенд понял фильтр — значит, лишних имён в ответе нет и страница одна.
+          if (list.length && list.length < 100 && list.every((t) => String(t.name || '').toLowerCase().includes(q)) && exact(list).length) return exact(list);
+        } catch {}
       }
-      for (let p = 1; p <= 10; p += 1) {
-        const list = asList(await api.get(`${API}?page=${p}&perpage=100&sort_order=descend&sort_by=updated_at`));
-        const hit = list.find((t) => t.name === name);
-        if (hit) return hit;
-        if (list.length < 100) break;
+      if (!cache.all) {
+        cache.all = [];
+        for (let page = 1; page <= 60; page += 5) {
+          const lists = await Promise.all([0, 1, 2, 3, 4].map((i) => api.get(`${API}?page=${page + i}&perpage=100&sort_order=descend&sort_by=updated_at`).then(asList)));
+          for (const list of lists) cache.all.push(...list);
+          if (lists.some((list) => list.length < 100)) break;
+        }
       }
-      return null;
+      const seen = new Set();
+      return exact(cache.all).filter((t) => !seen.has(t.id) && seen.add(t.id));
     }
+    /** То же письмо: совпали и бренд, и компания, и микросервис. */
+    const sameMail = (t, base) => ['brand_id', 'company_id'].every((k) => String(t[k] ?? '') === String(base[k] ?? '')) && serviceOf(t) === String(base.microservice_name || '');
 
     async function pickDonor(api, like, params) {
       if (like != null && like !== '') {
         if (/^\d+$/.test(String(like))) return api.get(`${API}/${like}`);
-        const hit = await findByName(api, String(like));
+        const hits = await findByName(api, String(like));
+        const hit = hits.find((t) => params.brand_id != null && String(t.brand_id) === String(params.brand_id)) || hits[0];
         if (!hit) throw new Error(`письмо-образец «${like}» не найдено`);
         return api.get(`${API}/${hit.id}`);
       }
@@ -155,17 +182,20 @@
 
     /**
      * args: { env: 'int'|'prod', like?, params?: {brand_id, company_id, microservice_name, email_category_id, email_sender_id, preset_id},
-     *         items: [{ name, locales: [{ code, subject, html }] }], dryRun? }
+     *         items: [{ name, locales: [{ code, subject, html }], params?: { microservice_name } }], dryRun? }
+     * microservice_name письма важнее общего. Письмо обновляется, только если совпали имя, бренд, компания и микросервис.
      */
     async function create(args = {}) {
       const host = hostOf(args.env);
       const env = envName(host);
       const api = uccApi(host);
-      const items = (Array.isArray(args.items) ? args.items : []).map((it) => ({ name: cleanName(it.name), locales: (it.locales || []).map((l) => ({ code: String(l.code || '').toLowerCase(), subject: String(l.subject || ''), html: String(l.html || '') })).filter((l) => l.code && l.html) }));
+      const items = (Array.isArray(args.items) ? args.items : []).map((it) => ({ name: cleanName(it.name), locales: (it.locales || []).map((l) => ({ code: String(l.code || '').toLowerCase(), subject: String(l.subject || ''), html: String(l.html || '') })).filter((l) => l.code && l.html), service: String(it.params?.microservice_name || '') }));
       if (!items.length) throw new Error('нет писем (items)');
       for (const it of items) if (!it.name) throw new Error('у письма нет имени');
       // Из окна студии id приходят строкой («5»), а UCC ждёт число.
       const params = Object.fromEntries(Object.entries(args.params || {}).map(([k, v]) => [k, /_id$/.test(k) && typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v]));
+      // Свой микросервис у каждого письма: общий тогда необязателен.
+      if (!params.microservice_name && items.every((it) => it.service)) params.microservice_name = items[0].service;
       const donor = await pickDonor(api, args.like, params);
       const presetKey = presetKeyOf(donor);
       const base = {};
@@ -183,17 +213,23 @@
 
       // План: что создаём, что обновляем (имя уже есть), каких локалей нет в UCC.
       const plan = [];
+      const cache = {};
       for (const it of items) {
-        const exist = await findByName(api, it.name);
+        const own = { ...base, microservice_name: it.service || base.microservice_name };
+        const named = await findByName(api, it.name, cache);
+        const hits = named.filter((t) => sameMail(t, own));
+        if (hits.length > 1) throw new Error(`писем «${it.name}» с такими же брендом, компанией и микросервисом несколько: ${hits.map((t) => `#${t.id}`).join(', ')} — дайте своему другое имя`);
+        const exist = hits[0];
         const unknown = it.locales.filter((l) => catalog[l.code] == null).map((l) => l.code);
-        plan.push({ ...it, exist: exist ? { id: exist.id, status: exist.status_id } : null, unknown });
+        plan.push({ ...it, base: own, namesakes: named.length - hits.length, exist: exist ? { id: exist.id, status: exist.status_id } : null, unknown });
       }
       const seen = new Set();
       for (const p of plan) { if (seen.has(p.name)) throw new Error(`два письма с одним именем «${p.name}»`); seen.add(p.name); }
       const summary = {
         env, host, donor: { id: donor.id, name: donor.name },
         params: base,
-        items: plan.map((p) => ({ name: p.name, action: p.exist ? `обновить #${p.exist.id}` : 'создать', ...(p.exist ? { id: p.exist.id, status: STATUS[p.exist.status] || String(p.exist.status ?? ''), url: uccUrl(host, 'email', p.exist.id) } : {}), locales: p.locales.map((l) => l.code), unknown: p.unknown })),
+        labels: labelsOf(await dictionariesOnce(api, host), base),
+        items: plan.map((p) => ({ name: p.name, microservice: p.base.microservice_name, namesakes: p.namesakes, action: p.exist ? `обновить #${p.exist.id}` : 'создать', ...(p.exist ? { id: p.exist.id, status: STATUS[p.exist.status] || String(p.exist.status ?? ''), url: uccUrl(host, 'email', p.exist.id) } : {}), locales: p.locales.map((l) => l.code), unknown: p.unknown })),
       };
       if (args.dryRun) return { dryRun: true, ...summary };
 
@@ -207,7 +243,7 @@
           let id = p.exist?.id;
           if (!id) {
             const wanted = p.locales.map((l) => catalog[l.code]).filter((x) => x != null).map((locale_id) => ({ locale_id }));
-            const body = { name: p.name, ...base, locales: wanted };
+            const body = { name: p.name, ...p.base, locales: wanted };
             const attempts = [
               () => api.send('POST', `${API}/${donor.id}/copy`, body),
               () => api.send('POST', `${API}/${donor.id}/copy`, { ...body, locales: (donor.locales || []).map((l) => ({ locale_id: l.locale_id })) }),
@@ -219,7 +255,7 @@
               try { created = await go(); break; } catch (error) { errors.push(error.message); }
             }
             if (!created && errors.length === attempts.length) throw new Error(`UCC не создал письмо: ${errors.join(' | ')}`);
-            id = created?.id ?? created?.data?.id ?? created?.template?.id ?? (await findByName(api, p.name))?.id;
+            id = created?.id ?? created?.data?.id ?? created?.template?.id ?? (await findByName(api, p.name)).find((t) => sameMail(t, p.base))?.id;
             if (!id) throw new Error('UCC создал письмо, но не вернул id — найдите его по имени в UCC');
             r.created = true;
           }
@@ -235,8 +271,8 @@
               const mine = new Set(p.locales.map((l) => String(catalog[l.code])));
               const extra = (now.locales || []).filter((l) => !mine.has(String(l.locale_id))).map((l) => String(l.locale?.short_name || l.locale_id).toLowerCase());
               if (extra.length) r.extraLocales = extra;
-              const differ = PARAM_KEYS.filter((k) => k in base && now[k] !== undefined && String(now[k] ?? '') !== String(base[k] ?? ''));
-              if (differ.length) r.paramsDiffer = differ.map((k) => `${k}: в UCC ${now[k]}, просили ${base[k]}`);
+              const differ = PARAM_KEYS.filter((k) => k in p.base && now[k] !== undefined && String(now[k] ?? '') !== String(p.base[k] ?? ''));
+              if (differ.length) r.paramsDiffer = differ.map((k) => `${k}: в UCC ${now[k]}, просили ${p.base[k]}`);
             }
           } catch {}
         } catch (error) {

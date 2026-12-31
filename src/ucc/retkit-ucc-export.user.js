@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.30.0
+// @version      0.31.0
 // @retkit-news  Агент может создавать письма в UCC пакетом: одно окно «Создать в INT/PROD» со списком писем и локалей.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
@@ -326,7 +326,7 @@
     };
   }
 
-  const VERSION = '0.30.0';
+  const VERSION = '0.31.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -1398,11 +1398,14 @@
         box.id = 'retkit-ucc-create';
         const card = el2('div', `width:min(640px,94vw);max-height:86vh;overflow:auto;background:#0f1722;color:#e6edf7;border-radius:14px;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.5);border:2px solid ${prod ? '#dc2626' : '#2563eb'}`);
         card.append(el2('div', `font:700 15px system-ui,sans-serif;margin-bottom:6px;color:${prod ? '#fca5a5' : '#e6edf7'}`, `${prod ? '⚠ БОЕВОЙ UCC (PROD) · ' : ''}RetKit: создать письма в UCC ${sum.env} — ${sum.items.length}`));
-        card.append(el2('div', 'color:#94a3b8;margin-bottom:8px', `Параметры как у письма «${sum.donor.name}» #${sum.donor.id}: ${Object.entries(sum.params).map(([k, v]) => `${k.replace(/^email_|_id$|_name$/g, '')}=${v}`).join(' · ')}`));
+        const said = [sum.labels?.brand, sum.labels?.company || 'без компании', sum.labels?.category || 'без категории'].filter(Boolean).join(' · ');
+        card.append(el2('div', 'color:#94a3b8;margin-bottom:8px', said));
         for (const it of sum.items) {
           const row = el2('div', 'padding:6px 8px;margin:4px 0;border-radius:8px;background:#111c2b;border:1px solid #1f2a3a');
           row.append(el2('b', '', it.name));
           row.append(el2('span', `margin-left:8px;color:${/обновить/.test(it.action) ? '#fbbf24' : '#86efac'}`, it.action));
+          if (it.microservice) row.append(el2('span', 'margin-left:8px;color:#93c5fd', it.microservice));
+          if (it.status === 'Ready') row.append(el2('b', 'margin-left:8px;color:#fca5a5', 'сейчас Ready — код и темы будут перезаписаны'));
           row.append(el2('div', 'color:#94a3b8;font-size:12px', `локали: ${it.locales.map((c) => c.toUpperCase()).join(', ')}${it.unknown.length ? ` · нет в UCC, пропущу: ${it.unknown.map((c) => c.toUpperCase()).join(', ')}` : ''}`));
           card.append(row);
         }
@@ -1887,7 +1890,7 @@
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.30.0': 'Новое: окно «＋ Создать письма в UCC» в конструкторе студии («Выгрузить ▾») — бренд, компания, микросервис, категория, отправитель и имена для всего пакета; письма создаются черновиками на INT после вашего «Создать» здесь, в UCC.', '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
+  const WHATS_NEW = { '0.31.0': 'Создание писем из студии: у каждого письма пачки может быть свой микросервис. Письмо с таким же именем у другого бренда, компании или микросервиса больше не перезаписывается.', '0.30.0': 'Новое: окно «＋ Создать письма в UCC» в конструкторе студии («Выгрузить ▾») — бренд, компания, микросервис, категория, отправитель и имена для всего пакета; письма создаются черновиками на INT после вашего «Создать» здесь, в UCC.', '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');
