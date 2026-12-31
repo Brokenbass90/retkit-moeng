@@ -32,6 +32,16 @@ assert.deepEqual(ran, [['read_email', { id: 5 }]]);
 assert.equal(calls[1].url, `https://studio.example/mcp/${key}/relay/result`);
 assert.deepEqual({ id: calls[1].body.id, ok: calls[1].body.ok, result: calls[1].body.result }, { id: 'c1', ok: true, result: { done: 1 } });
 
+// студия просит подтвердить получение: взяли — выполняем, уже взяла другая вкладка — нет
+for (const [granted, expected] of [[true, 1], [false, 0]]) {
+  let n = 0; const urls = [];
+  const claimXhr = (o) => { const body = JSON.parse(o.data); urls.push(body); const r = o.url.endsWith('/poll') ? { ok: true, command: { id: 'c2', tool: 'create_templates', args: {}, claim: true } } : { ok: body.claim ? granted : true }; setTimeout(() => o.onload({ status: 200, responseText: JSON.stringify(r) }), 1); };
+  await new Promise((resolve) => { D.start({ gm, channel: 'ucc', tab: 't1', xhr: claimXhr, once: true, visible: () => true, sleep: async () => {}, run: async () => { n += 1; return 1; }, status: () => null }); setTimeout(resolve, 40); });
+  assert.equal(n, expected);
+  assert.equal(urls[0].claims, true);
+  assert.equal(urls[1].claim, true);
+}
+
 // вторая вкладка при живой ведущей не опрашивает
 const before = calls.length;
 await new Promise((resolve) => { D.start({ gm, channel: 'ucc', tab: 't2', xhr, once: true, visible: () => false, sleep: async () => {}, run: async () => 1, status: () => null }); setTimeout(resolve, 30); });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RetKit UCC Export
 // @namespace    https://github.com/Brokenbass90/retkit-moeng
-// @version      0.31.0
+// @version      0.32.0
 // @retkit-news  Агент может создавать письма в UCC пакетом: одно окно «Создать в INT/PROD» со списком писем и локалей.
 // @description  UCC: «⬇ ZIP письма» и мост в RetKit for MoEngage — открытое письмо (HTML + Subject всех локалей, отправитель) забирается кнопкой в MoEngage. В UCC только чтение.
 // @match        https://ucc.iqoption.com/*
@@ -972,12 +972,14 @@ const RetKitDirect = (() => {
         try {
           let status = null;
           try { status = await o.status(); } catch {}
-          const data = await request(o.xhr, `${base}/poll`, { channel: o.channel, status }, 30000);
+          const data = await request(o.xhr, `${base}/poll`, { channel: o.channel, status, claims: true }, 30000);
           backoff = 3000;
           if (!state.online || state.origin !== link.origin) { state.online = true; state.origin = link.origin; state.error = ''; emit(); }
           state.lastAt = now();
           const cmd = data?.command;
-          if (cmd?.id) {
+          // Сначала «беру»: студия знает, что команда дошла. Отказ — её уже взяла другая вкладка.
+          const mine = !cmd?.id || !cmd.claim || (await request(o.xhr, `${base}/result`, { channel: o.channel, id: cmd.id, claim: true }, 15000))?.ok === true;
+          if (cmd?.id && mine) {
             let reply;
             try {
               if (cmd.tool === 'open_page') {
@@ -1197,7 +1199,7 @@ const RetKitDirect = (() => {
      *         items: [{ name, locales: [{ code, subject, html }], params?: { microservice_name } }], dryRun? }
      * microservice_name письма важнее общего. Письмо обновляется, только если совпали имя, бренд, компания и микросервис.
      */
-    async function create(args = {}) {
+    async function create(args = {}, confirm = confirmPlan) {
       const host = hostOf(args.env);
       const env = envName(host);
       const api = uccApi(host);
@@ -1245,7 +1247,7 @@ const RetKitDirect = (() => {
       };
       if (args.dryRun) return { dryRun: true, ...summary };
 
-      const ok = await confirmPlan(summary);
+      const ok = await confirm(summary);
       if (!ok) return { cancelled: true, ...summary };
 
       const results = [];
@@ -1300,6 +1302,79 @@ const RetKitDirect = (() => {
 
   root.RetKitUccCreate = { make, hostOf, presetKeyOf };
 })(typeof window !== 'undefined' ? window : globalThis);
+
+/* ── confirm-bus.js ── */
+/* RetKit UCC Export — окно «Создать письма?» во всех открытых вкладках UCC.
+ *
+ * Команду из студии забирает одна вкладка UCC, а человек может смотреть на другую — и
+ * раньше окна не видел. Вопрос идёт через хранилище Tampermonkey во все вкладки, ответ
+ * можно дать в любой; пишет в UCC по-прежнему только вкладка, которая взяла команду.
+ */
+const RetKitConfirmBus = (() => {
+  const KEY = 'retkit.ucc.confirm';
+  const ALIVE = 'retkit.ucc.confirm.alive';
+  const LIVE_MS = 90000; // фоновой вкладке браузер даёт таймер раз в минуту
+
+  /**
+   * @param {{ gm:any, tab:string, show:(sum:object, answer:(yes:boolean)=>void)=>(()=>void),
+   *   wait:(text:string)=>(()=>void), now?:()=>number, every?:Function, stopEvery?:Function, later?:Function }} o
+   *   show рисует окно, wait — строку «готовлю»; оба возвращают функцию «убрать».
+   */
+  function make({ gm, tab, show, wait, now = Date.now, every = setInterval, stopEvery = clearInterval, later = setTimeout }) {
+    let shown = null; // { id, hide }
+    let mine = null; // { id, done }
+    const hide = () => { try { shown?.hide(); } catch {} shown = null; };
+    const answer = (id, yes) => {
+      if (mine?.id === id) mine.done(yes);
+      else gm.set(KEY, { id, state: yes ? 'yes' : 'no', by: tab, ts: now() });
+      hide();
+    };
+    function draw(v) {
+      if (shown?.id === v.id && shown.state === v.state) return;
+      hide();
+      if (v.state === 'prep') shown = { id: v.id, state: v.state, hide: wait(v.text || 'RetKit готовит список писем…') };
+      if (v.state === 'ask') shown = { id: v.id, state: v.state, hide: show(v.sum, (yes) => answer(v.id, yes)) };
+    }
+    gm.on(KEY, (v, remote) => {
+      if (!remote || !v?.id) return;
+      if (v.state === 'yes' || v.state === 'no') { if (mine?.id === v.id) mine.done(v.state === 'yes'); if (shown?.id === v.id) hide(); return; }
+      if (v.state === 'end') { if (shown?.id === v.id) hide(); return; }
+      draw(v);
+    });
+    // Вкладку открыли или обновили, пока вопрос ждёт ответа в другой.
+    const waiting = gm.get(KEY, null);
+    if (waiting?.state === 'ask' && waiting.by !== tab && now() - (gm.get(ALIVE, 0) || 0) < LIVE_MS) draw(waiting);
+
+    /** Начали готовить план: сразу видно, что UCC получил команду. Возвращает «закончили». */
+    function preparing(text) {
+      const v = { id: `${tab}-${now()}`, state: 'prep', text, by: tab, ts: now() };
+      gm.set(KEY, v); draw(v);
+      return () => { const cur = gm.get(KEY, null); if (cur?.id === v.id) gm.set(KEY, { id: v.id, state: 'end', by: tab, ts: now() }); if (shown?.id === v.id) hide(); };
+    }
+    /** Спросить человека во всех вкладках. 8 минут без ответа — «нет». */
+    function ask(sum) {
+      return new Promise((resolve) => {
+        const v = { id: `${tab}-${now()}-ask`, state: 'ask', sum, by: tab, ts: now() };
+        const beat = () => gm.set(ALIVE, now());
+        beat();
+        const timer = every(beat, 5000);
+        mine = { id: v.id, done: (yes) => {
+          if (mine?.id !== v.id) return;
+          mine = null; stopEvery(timer); hide();
+          gm.set(KEY, { id: v.id, state: 'end', by: tab, ts: now() });
+          resolve(Boolean(yes));
+        } };
+        gm.set(KEY, v); draw(v);
+        later(() => { if (mine?.id === v.id) mine.done(false); }, 8 * 60000);
+      });
+    }
+    /** Вкладка закрывается — её вопрос больше некому выполнить. */
+    function leave() { if (mine) mine.done(false); }
+    return { ask, preparing, leave };
+  }
+  return { make, KEY, ALIVE };
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = RetKitConfirmBus;
 
 /* ── dock.js ── */
 /*
@@ -2832,7 +2907,7 @@ var RetKitDock = (function () {
     };
   }
 
-  const VERSION = '0.31.0';
+  const VERSION = '0.32.0';
   // Ход любого переноса (UCC↔UCC, студия→UCC, UCC/студия→MoEngage): виден в кнопке RetKit,
   // даже если окно переноса закрыли и открыли снова.
   const PROGRESS = 'retkit.progress';
@@ -3896,8 +3971,8 @@ var RetKitDock = (function () {
     }
     const textCap = (html, max) => (html.length > max ? { html: html.slice(0, max), truncated: html.length } : { html });
     // ─── Создание писем пакетом (агент → одно окно подтверждения у человека) ───
-    function confirmCreatePlan(sum) {
-      return new Promise((resolve) => {
+    /** Окно подтверждения. answer(true|false) — решение человека; возвращает «убрать окно». */
+    function showCreatePlan(sum, answer) {
         document.getElementById('retkit-ucc-create')?.remove();
         const prod = sum.env === 'PROD';
         const box = el2('div', 'position:fixed;inset:0;z-index:2147483600;background:rgba(2,6,23,.55);display:flex;align-items:center;justify-content:center;font:13px/1.45 system-ui,sans-serif');
@@ -3920,13 +3995,21 @@ var RetKitDock = (function () {
         const no = el2('button', 'padding:8px 14px;border-radius:8px;border:1px solid #334155;background:transparent;color:#e6edf7;cursor:pointer', 'Отмена');
         const yes = el2('button', `padding:8px 14px;border-radius:8px;border:0;background:${prod ? '#dc2626' : '#2563eb'};color:#fff;font-weight:700;cursor:pointer`, `Создать в ${sum.env}`);
         bar.append(no, yes); card.append(bar); box.append(card); document.body.append(box);
-        let done = false;
-        const finish = (v) => { if (done) return; done = true; clearTimeout(timer); box.remove(); resolve(v); };
-        const timer = setTimeout(() => finish(false), 8 * 60000);
-        no.onclick = () => finish(false);
-        yes.onclick = () => finish(true);
-      });
+        no.onclick = () => answer(false);
+        yes.onclick = () => answer(true);
+        yes.focus?.();
+        return () => box.remove();
     }
+    function showCreateWait(text) {
+      document.getElementById('retkit-ucc-wait')?.remove();
+      const box = el2('div', 'position:fixed;left:50%;top:18px;transform:translateX(-50%);z-index:2147483600;padding:12px 18px;border-radius:10px;background:#0f1722;color:#e6edf7;border:2px solid #2563eb;box-shadow:0 12px 40px rgba(0,0,0,.45);font:600 13px/1.45 system-ui,sans-serif', text);
+      box.id = 'retkit-ucc-wait';
+      document.body.append(box);
+      return () => box.remove();
+    }
+    const CREATE_BUS = IS_UCC && typeof RetKitConfirmBus !== 'undefined' ? RetKitConfirmBus.make({ gm, tab: TAB, show: showCreatePlan, wait: showCreateWait }) : null;
+    try { W.addEventListener('pagehide', () => CREATE_BUS?.leave()); } catch {}
+    const confirmCreatePlan = (sum) => (CREATE_BUS ? CREATE_BUS.ask(sum) : Promise.resolve(false));
     /** Адреса справочников, которые эта страница UCC уже загружала сама (фильтры Brand, Company, Microservice…). Только чтение. */
     function pageApiUrls(host) {
       if (host !== location.host) return [];
@@ -3947,7 +4030,18 @@ var RetKitDock = (function () {
       },
       async create_templates(args = {}) {
         if (!UCC_CREATE) throw new Error('модуль создания писем не загрузился — переустановите RetKit UCC Export');
-        return UCC_CREATE.create(args);
+        if (args.dryRun || !CREATE_BUS) return UCC_CREATE.create(args);
+        // Человек видит в UCC, что команда дошла: готовлю → окно «Создать» → создаю.
+        const n = Array.isArray(args.items) ? args.items.length : 0;
+        let stop = CREATE_BUS.preparing(`RetKit: готовлю письма к созданию (${n}). Сейчас появится окно «Создать»…`);
+        try {
+          return await UCC_CREATE.create(args, async (sum) => {
+            stop();
+            const yes = await confirmCreatePlan(sum);
+            if (yes) stop = CREATE_BUS.preparing(`RetKit: создаю письма (${n}). Не закрывайте вкладки UCC…`);
+            return yes;
+          });
+        } finally { stop(); }
       },
       async read_email({ id, kind, locale, html = true, maxChars = 120000 } = {}) {
         const { mail, locales } = await mailForCheck(id || templateId(), kind || pageKind());
@@ -4396,7 +4490,7 @@ var RetKitDock = (function () {
     document.body.appendChild(bar);
   }
   // Один раз после обновления: что поменялось в установленной версии (видно сразу, без ожидания следующей плашки).
-  const WHATS_NEW = { '0.31.0': 'Создание писем из студии: у каждого письма пачки может быть свой микросервис. Письмо с таким же именем у другого бренда, компании или микросервиса больше не перезаписывается.', '0.30.0': 'Новое: окно «＋ Создать письма в UCC» в конструкторе студии («Выгрузить ▾») — бренд, компания, микросервис, категория, отправитель и имена для всего пакета; письма создаются черновиками на INT после вашего «Создать» здесь, в UCC.', '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
+  const WHATS_NEW = { '0.32.0': 'Окно «Создать письма» появляется во всех открытых вкладках UCC — подтвердить можно в любой. Пока список готовится, UCC это показывает. Команда из студии больше не теряется при обновлении вкладки.', '0.31.0': 'Создание писем из студии: у каждого письма пачки может быть свой микросервис. Письмо с таким же именем у другого бренда, компании или микросервиса больше не перезаписывается.', '0.30.0': 'Новое: окно «＋ Создать письма в UCC» в конструкторе студии («Выгрузить ▾») — бренд, компания, микросервис, категория, отправитель и имена для всего пакета; письма создаются черновиками на INT после вашего «Создать» здесь, в UCC.', '0.29.0': 'Новое: агент создаёт письма в UCC пакетом — имя, бренд, компания, микросервис, категория, отправитель и все локали. Перед записью — одно окно «Создать в INT/PROD» со списком; «Set as Ready» не нажимается.', '0.28.9': 'Кнопки RetKit теперь спрятаны в синий язычок «RK» у правого края — клик открывает их. ⚙ над кнопками: угол экрана или потянуть куда удобно; × — снова в язычок.' };
   function showWhatsNew() {
     try {
       const seen = gm.get('retkit.news.seen', '');

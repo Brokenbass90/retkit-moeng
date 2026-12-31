@@ -93,12 +93,14 @@ const RetKitDirect = (() => {
         try {
           let status = null;
           try { status = await o.status(); } catch {}
-          const data = await request(o.xhr, `${base}/poll`, { channel: o.channel, status }, 30000);
+          const data = await request(o.xhr, `${base}/poll`, { channel: o.channel, status, claims: true }, 30000);
           backoff = 3000;
           if (!state.online || state.origin !== link.origin) { state.online = true; state.origin = link.origin; state.error = ''; emit(); }
           state.lastAt = now();
           const cmd = data?.command;
-          if (cmd?.id) {
+          // Сначала «беру»: студия знает, что команда дошла. Отказ — её уже взяла другая вкладка.
+          const mine = !cmd?.id || !cmd.claim || (await request(o.xhr, `${base}/result`, { channel: o.channel, id: cmd.id, claim: true }, 15000))?.ok === true;
+          if (cmd?.id && mine) {
             let reply;
             try {
               if (cmd.tool === 'open_page') {

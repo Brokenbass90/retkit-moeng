@@ -185,7 +185,7 @@
      *         items: [{ name, locales: [{ code, subject, html }], params?: { microservice_name } }], dryRun? }
      * microservice_name письма важнее общего. Письмо обновляется, только если совпали имя, бренд, компания и микросервис.
      */
-    async function create(args = {}) {
+    async function create(args = {}, confirm = confirmPlan) {
       const host = hostOf(args.env);
       const env = envName(host);
       const api = uccApi(host);
@@ -233,7 +233,7 @@
       };
       if (args.dryRun) return { dryRun: true, ...summary };
 
-      const ok = await confirmPlan(summary);
+      const ok = await confirm(summary);
       if (!ok) return { cancelled: true, ...summary };
 
       const results = [];
